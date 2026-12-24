@@ -10,8 +10,15 @@ param(
     [string]$ArchivePath,
 
     [Parameter(Position = 1)]
+    [AllowNull()]
     [AllowEmptyString()]
     [string]$OutputPath,
+
+    [Parameter()]
+    [switch]$AsJson,
+
+    [Parameter()]
+    [switch]$Stdout,
 
     [Parameter()]
     [string]$SevenZipPath,
@@ -66,28 +73,49 @@ try
 {
     Import-Module -Name $moduleManifest -Force -ErrorAction Stop
 
-    $invokeParams = @{
-        PassThru = $true
-    }`
+    $outputPathBound = $PSBoundParameters.ContainsKey('OutputPath')
+    $isDashStdoutToken = $outputPathBound -and (-not [string]::IsNullOrWhiteSpace($OutputPath)) -and ($OutputPath.Trim() -eq '-')
+    $isNullOrEmptyOutputPath = $outputPathBound -and [string]::IsNullOrEmpty($OutputPath)
+    $hasFileOutputPath = $outputPathBound -and (-not [string]::IsNullOrWhiteSpace($OutputPath)) -and (-not $isDashStdoutToken)
+    $isExplicitStdoutToken = $isDashStdoutToken -or ($AsJson.IsPresent -and $isNullOrEmptyOutputPath)
+    $isJsonExtension = $hasFileOutputPath -and
+            $OutputPath.Trim().Trim('"').EndsWith('.json', [System.StringComparison]::OrdinalIgnoreCase)
 
-    if ( $PSBoundParameters.ContainsKey('MaxFileSizeMB')) { $invokeParams['MaxFileSizeMB'] = $MaxFileSizeMB }
-    if ( $PSBoundParameters.ContainsKey('MaxTotalSizeMB')) { $invokeParams['MaxTotalSizeMB'] = $MaxTotalSizeMB }
-    if ( $PSBoundParameters.ContainsKey('MaxEntryCount')) { $invokeParams['MaxEntryCount'] = $MaxEntryCount }
-    if ( $PSBoundParameters.ContainsKey('FallbackEncodingCodePage')) { $invokeParams['FallbackEncodingCodePage'] = $FallbackEncodingCodePage }
+    $isJsonMode = $AsJson.IsPresent -or $isJsonExtension
+    $isStdoutMode = $Stdout.IsPresent -or $isExplicitStdoutToken -or ($isJsonMode -and $ListOnly.IsPresent -and -not $SaveReport.IsPresent)
 
-    if ( $PSBoundParameters.ContainsKey('ArchivePath'))
+    $invokeParams = @{}
+    if (-not $isStdoutMode)
+    {
+        $invokeParams['PassThru'] = $true
+    }
+
+    if ($PSBoundParameters.ContainsKey('MaxFileSizeMB')) { $invokeParams['MaxFileSizeMB'] = $MaxFileSizeMB }
+    if ($PSBoundParameters.ContainsKey('MaxTotalSizeMB')) { $invokeParams['MaxTotalSizeMB'] = $MaxTotalSizeMB }
+    if ($PSBoundParameters.ContainsKey('MaxEntryCount')) { $invokeParams['MaxEntryCount'] = $MaxEntryCount }
+    if ($PSBoundParameters.ContainsKey('FallbackEncodingCodePage')) { $invokeParams['FallbackEncodingCodePage'] = $FallbackEncodingCodePage }
+
+    if ($PSBoundParameters.ContainsKey('ArchivePath'))
     {
         $invokeParams['ArchivePath'] = $ArchivePath
     }
-    if ( $PSBoundParameters.ContainsKey('OutputPath'))
+    if ($outputPathBound)
     {
         $invokeParams['OutputPath'] = $OutputPath
     }
-    if ( $PSBoundParameters.ContainsKey('SevenZipPath'))
+    if ($AsJson.IsPresent)
+    {
+        $invokeParams['AsJson'] = $true
+    }
+    if ($Stdout.IsPresent)
+    {
+        $invokeParams['Stdout'] = $true
+    }
+    if ($PSBoundParameters.ContainsKey('SevenZipPath'))
     {
         $invokeParams['SevenZipPath'] = $SevenZipPath
     }
-    if ( $PSBoundParameters.ContainsKey('ExcludePattern'))
+    if ($PSBoundParameters.ContainsKey('ExcludePattern'))
     {
         $invokeParams['ExcludePattern'] = $ExcludePattern
     }
@@ -119,25 +147,59 @@ try
     {
         $invokeParams['SaveReport'] = $true
     }
-    if ( $PSBoundParameters.ContainsKey('Verbose'))
+    if ($PSBoundParameters.ContainsKey('Verbose'))
     {
         $invokeParams['Verbose'] = $PSBoundParameters['Verbose']
     }
-    if ( $PSBoundParameters.ContainsKey('WhatIf'))
+    if ($PSBoundParameters.ContainsKey('WhatIf'))
     {
         $invokeParams['WhatIf'] = $PSBoundParameters['WhatIf']
     }
-    if ( $PSBoundParameters.ContainsKey('Confirm'))
+    if ($PSBoundParameters.ContainsKey('Confirm'))
     {
         $invokeParams['Confirm'] = $PSBoundParameters['Confirm']
+    }
+
+    if ($isStdoutMode)
+    {
+        try
+        {
+            [Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($false)
+        }
+        catch
+        {
+            # Ignore when running in a host without an attached console handle
+        }
+
+        $cmdWarnings = $null
+        $invokeParams['WarningAction'] = 'SilentlyContinue'
+        $invokeParams['WarningVariable'] = 'cmdWarnings'
+
+        $stdoutPayload = Convert-ArchiveToText @invokeParams
+        $exitCode = if ($null -ne $global:LASTEXITCODE) { [int]$global:LASTEXITCODE } else { 0 }
+
+        if ($null -ne $cmdWarnings)
+        {
+            foreach ($warn in $cmdWarnings)
+            {
+                [Console]::Error.WriteLine("WARNING: $warn")
+            }
+        }
+
+        if ($null -ne $stdoutPayload)
+        {
+            Write-Output $stdoutPayload
+        }
+        exit $exitCode
     }
 
     $summary = Convert-ArchiveToText @invokeParams
 
     if ($null -ne $summary)
     {
+        $outputDisplay = if ([string]::IsNullOrWhiteSpace($summary.OutputPath)) { '(Console Only - Not Saved)' } else { $summary.OutputPath }
         Write-Host ("ArchiveLens v{0}: {1}" -f $summary.Version, $summary.Status)
-        Write-Host ("Output Report : {0}" -f $summary.OutputPath)
+        Write-Host ("Output Report : {0}" -f $outputDisplay)
         Write-Host ("Summary Counts: Discovered={0} | Included={1} | Skipped={2} | Excluded={3} | Failed={4}" -f `
             $summary.DiscoveredCount, $summary.IncludedCount, $summary.SkippedCount, $summary.ExcludedCount, $summary.FailedCount)
         exit $summary.ExitCode
@@ -148,6 +210,6 @@ try
 }
 catch
 {
-    [Console]::Error.WriteLine("ArchiveLens Fatal Error: $( $_.Exception.Message )")
+    [Console]::Error.WriteLine("ArchiveLens Fatal Error: $($_.Exception.Message)")
     exit 1
 }

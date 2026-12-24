@@ -734,6 +734,486 @@ Describe 'ArchiveLens Core Functionality' {
         }
     }
 
+    Context 'Structured JSON Output (-AsJson) and Universal Stdout (-Stdout)' {
+        It 'Generates a valid, deterministic, UTF-8 (no BOM) JSON report defaulting to the archive base name with a .json extension when -AsJson is specified' {
+            $zipPath = Join-Path $script:WorkDir 'JsonProject.zip'
+            $expectedOut = Join-Path $script:WorkDir 'JsonProject.json'
+            $utf8 = [System.Text.UTF8Encoding]::new($false)
+
+            New-TestZipFromHashtables -ZipPath $zipPath -Entries @(
+                @{ Path = 'z_folder/last.txt'; Bytes = $utf8.GetBytes("Last file`n") },
+                @{ Path = 'a_folder/first.js'; Bytes = $utf8.GetBytes("console.log('hello');`n") },
+                @{ Path = 'logo.png'; Bytes = [byte[]]@(0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 0x00, 0x00) },
+                @{ Path = '.git/config'; Bytes = $utf8.GetBytes("[core]`n") }
+            )
+
+            $res = Convert-ArchiveToText -ArchivePath $zipPath -AsJson -PassThru
+            $res.ExitCode | Should -Be 0
+            $res.OutputFormat | Should -Be 'JSON'
+            $res.OutputPath | Should -Be $expectedOut
+            (Test-Path -LiteralPath $expectedOut) | Should -BeTrue
+
+            # Verify UTF-8 without BOM and LF-only line endings
+            $rawBytes = [System.IO.File]::ReadAllBytes($expectedOut)
+            ($rawBytes.Length -ge 3 -and $rawBytes[0] -eq 0xEF -and $rawBytes[1] -eq 0xBB -and $rawBytes[2] -eq 0xBF) | Should -BeFalse
+
+            $rawJson = [System.IO.File]::ReadAllText($expectedOut, $utf8)
+            $rawJson | Should -Not -Match "`r`n"
+
+            $parsed = $rawJson | ConvertFrom-Json
+            $parsed.schemaVersion | Should -Be '1.0.0'
+            $parsed.product | Should -Be 'ArchiveLens'
+            $parsed.version | Should -Be $script:CurrentVer
+            $parsed.archivePath | Should -Be $zipPath
+            $parsed.archiveFormat | Should -Be 'ZIP'
+            $rawJson | Should -Match '"startTimeUtc"\s*:\s*"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z"'
+            $rawJson | Should -Match '"endTimeUtc"\s*:\s*"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z"'
+
+            $parsed.summary.totalDiscovered | Should -Be 4
+            $parsed.summary.included | Should -Be 2
+            $parsed.summary.skipped | Should -Be 1
+            $parsed.summary.excluded | Should -Be 1
+            $parsed.summary.failed | Should -Be 0
+            $parsed.summary.totalBytesScanned | Should -BeGreaterThan 0
+            $parsed.summary.overallStatus | Should -Be 'COMPLETED SUCCESSFULLY'
+            $parsed.summary.exitCode | Should -Be 0
+
+            # Verify deterministic ordering and schema fields in inventory and files
+            @($parsed.inventory).Count | Should -Be 4
+            $parsed.inventory[0].relativePath | Should -Be '.git/config'
+            $parsed.inventory[0].status | Should -Be 'Excluded'
+            $parsed.inventory[1].relativePath | Should -Be 'a_folder/first.js'
+            $parsed.inventory[1].status | Should -Be 'Text'
+            $parsed.inventory[1].encoding | Should -Be 'UTF-8'
+            $parsed.inventory[1].reason | Should -Be 'Included'
+            $parsed.inventory[2].relativePath | Should -Be 'logo.png'
+            $parsed.inventory[2].status | Should -Be 'Skipped'
+            $parsed.inventory[3].relativePath | Should -Be 'z_folder/last.txt'
+
+            @($parsed.files).Count | Should -Be 2
+            $parsed.files[0].relativePath | Should -Be 'a_folder/first.js'
+            $parsed.files[0].encoding | Should -Be 'UTF-8'
+            $parsed.files[0].sizeBytes | Should -Be 22
+            $parsed.files[0].content | Should -BeExactly "console.log('hello');`n"
+            $parsed.files[1].relativePath | Should -Be 'z_folder/last.txt'
+            $parsed.files[1].content | Should -BeExactly "Last file`n"
+        }
+
+        It 'Auto-detects JSON mode when -OutputPath ends with .json even if -AsJson is omitted' {
+            $zipPath = Join-Path $script:WorkDir 'AutoJson.zip'
+            $outPath = Join-Path $script:WorkDir 'CustomReport.JSON'
+            $utf8 = [System.Text.UTF8Encoding]::new($false)
+
+            New-TestZipFromHashtables -ZipPath $zipPath -Entries @(
+                @{ Path = 'readme.md'; Bytes = $utf8.GetBytes("# Auto JSON`n") }
+            )
+
+            $res = Convert-ArchiveToText -ArchivePath $zipPath -OutputPath $outPath -PassThru
+            $res.ExitCode | Should -Be 0
+            $res.OutputFormat | Should -Be 'JSON'
+            $res.OutputPath | Should -Be $outPath
+
+            $parsed = [System.IO.File]::ReadAllText($outPath, $utf8) | ConvertFrom-Json
+            $parsed.schemaVersion | Should -Be '1.0.0'
+            @($parsed.files).Count | Should -Be 1
+            $parsed.files[0].content | Should -BeExactly "# Auto JSON`n"
+        }
+
+        It 'Strips compound .tar.gz extension to default to a .json file when -AsJson is specified' -Skip:$Skip7z {
+            $srcDir = Join-Path $script:WorkDir 'src_targz_json'
+            $tarPath = Join-Path $script:WorkDir 'JsonBundle.tar'
+            $tarGzPath = Join-Path $script:WorkDir 'JsonBundle.tar.gz'
+            $expectedOut = Join-Path $script:WorkDir 'JsonBundle.json'
+            $utf8 = [System.Text.UTF8Encoding]::new($false)
+
+            New-TestSourceTree -RootDir $srcDir -Entries @(
+                @{ Path = 'app.txt'; Bytes = $utf8.GetBytes("From compound tar.gz`n") }
+            )
+
+            & $script:SevenZipExe a -ttar -bd -y -- $tarPath "$srcDir\*" | Out-Null
+            & $script:SevenZipExe a -tgzip -bd -y -- $tarGzPath $tarPath | Out-Null
+
+            $res = Convert-ArchiveToText -ArchivePath $tarGzPath -AsJson -PassThru
+            $res.ExitCode | Should -Be 0
+            $res.OutputFormat | Should -Be 'JSON'
+            $res.OutputPath | Should -Be $expectedOut
+
+            $parsed = [System.IO.File]::ReadAllText($expectedOut, $utf8) | ConvertFrom-Json
+            $parsed.archiveFormat | Should -Be 'TAR.GZ'
+            $parsed.files[0].content | Should -BeExactly "From compound tar.gz`n"
+        }
+
+        It 'Streams pure JSON to stdout without writing to disk via -Stdout and compatibility aliases (-OutputPath "-" and $null)' {
+            $zipPath = Join-Path $script:WorkDir 'StdoutPipe.zip'
+            $defaultJsonPath = Join-Path $script:WorkDir 'StdoutPipe.json'
+            $defaultTxtPath = Join-Path $script:WorkDir 'StdoutPipe.txt'
+            $utf8 = [System.Text.UTF8Encoding]::new($false)
+
+            New-TestZipFromHashtables -ZipPath $zipPath -Entries @(
+                @{ Path = 'src/app.py'; Bytes = $utf8.GetBytes("print(42)`n") }
+            )
+
+            # Primary UX: -AsJson -Stdout
+            $switchOut = Convert-ArchiveToText -ArchivePath $zipPath -AsJson -Stdout
+            $LASTEXITCODE | Should -Be 0
+            (Test-Path -LiteralPath $defaultJsonPath) | Should -BeFalse
+            (Test-Path -LiteralPath $defaultTxtPath) | Should -BeFalse
+
+            $parsedSwitch = $switchOut | ConvertFrom-Json
+            $parsedSwitch.summary.included | Should -Be 1
+            $parsedSwitch.files[0].relativePath | Should -Be 'src/app.py'
+            $parsedSwitch.files[0].content | Should -BeExactly "print(42)`n"
+
+            # Compatibility alias: -OutputPath '-'
+            $dashOut = Convert-ArchiveToText -ArchivePath $zipPath -AsJson -OutputPath '-'
+            $LASTEXITCODE | Should -Be 0
+            (Test-Path -LiteralPath $defaultJsonPath) | Should -BeFalse
+            ($dashOut | ConvertFrom-Json).files[0].content | Should -BeExactly "print(42)`n"
+
+            # Compatibility alias: -OutputPath $null
+            $nullOut = Convert-ArchiveToText -ArchivePath $zipPath -AsJson -OutputPath $null
+            $LASTEXITCODE | Should -Be 0
+            (Test-Path -LiteralPath $defaultJsonPath) | Should -BeFalse
+            ($nullOut | ConvertFrom-Json).files[0].content | Should -BeExactly "print(42)`n"
+        }
+
+        It 'Streams full text reports to stdout without writing to disk via -Stdout and compatibility alias -OutputPath "-"' {
+            $zipPath = Join-Path $script:WorkDir 'TextStdout.zip'
+            $defaultTxtPath = Join-Path $script:WorkDir 'TextStdout.txt'
+            $utf8 = [System.Text.UTF8Encoding]::new($false)
+
+            New-TestZipFromHashtables -ZipPath $zipPath -Entries @(
+                @{ Path = 'hello.txt'; Bytes = $utf8.GetBytes("Hello from text stdout`n") }
+            )
+
+            $textOut = Convert-ArchiveToText -ArchivePath $zipPath -Stdout
+            $LASTEXITCODE | Should -Be 0
+            (Test-Path -LiteralPath $defaultTxtPath) | Should -BeFalse
+            $textOut | Should -Match 'Output Report Path : \(stdout\)'
+            $textOut | Should -Match 'SECTION D: READABLE FILE CONTENTS'
+            $textOut | Should -Match 'Hello from text stdout'
+
+            $dashTextOut = Convert-ArchiveToText -ArchivePath $zipPath -OutputPath '-'
+            $LASTEXITCODE | Should -Be 0
+            (Test-Path -LiteralPath $defaultTxtPath) | Should -BeFalse
+            $dashTextOut | Should -Match 'Hello from text stdout'
+        }
+
+        It 'Streams pipeable text inventory to stdout when -ListOnly -Stdout is used without writing to disk' {
+            $zipPath = Join-Path $script:WorkDir 'ListOnlyTextStdout.zip'
+            $defaultTxtPath = Join-Path $script:WorkDir 'ListOnlyTextStdout.txt'
+            $utf8 = [System.Text.UTF8Encoding]::new($false)
+
+            New-TestZipFromHashtables -ZipPath $zipPath -Entries @(
+                @{ Path = 'readme.md'; Bytes = $utf8.GetBytes("# Hello`n") },
+                @{ Path = 'photo.png'; Bytes = [byte[]]@(0x89, 0x50, 0x4E, 0x47) }
+            )
+
+            $listTextOut = Convert-ArchiveToText -ArchivePath $zipPath -ListOnly -Stdout
+            $LASTEXITCODE | Should -Be 0
+            (Test-Path -LiteralPath $defaultTxtPath) | Should -BeFalse
+            $listTextOut | Should -Match 'Output Report Path : \(stdout\)'
+            $listTextOut | Should -Match 'SECTION B: COMPLETE FILE INVENTORY'
+            $listTextOut | Should -Match 'photo\.png'
+            $listTextOut | Should -Not -Match 'SECTION D: READABLE FILE CONTENTS'
+        }
+
+        It 'Composes -ListOnly -AsJson cleanly: omits "files", streams to stdout by default, supports -DeepScan, and saves with -SaveReport' {
+            $zipPath = Join-Path $script:WorkDir 'ListOnlyJson.zip'
+            $defaultJsonPath = Join-Path $script:WorkDir 'ListOnlyJson.json'
+            $customJsonPath = Join-Path $script:WorkDir 'AutoListOnly.json'
+            $utf8 = [System.Text.UTF8Encoding]::new($false)
+
+            New-TestZipFromHashtables -ZipPath $zipPath -Entries @(
+                @{ Path = 'notes.txt'; Bytes = $utf8.GetBytes("hello`n") },
+                @{ Path = 'disguised.txt'; Bytes = [byte[]]@(0x48, 0x65, 0x6C, 0x6C, 0x6F, 0x00, 0x01, 0x02) },
+                @{ Path = 'image.png'; Bytes = [byte[]]@(0x89, 0x50, 0x4E, 0x47) }
+            )
+
+            # 1. Default -ListOnly -AsJson emits JSON without "files" to stdout and writes nothing to disk
+            $fastJson = Convert-ArchiveToText -ArchivePath $zipPath -ListOnly -AsJson
+            $LASTEXITCODE | Should -Be 0
+            (Test-Path -LiteralPath $defaultJsonPath) | Should -BeFalse
+
+            $parsedFast = $fastJson | ConvertFrom-Json
+            ($null -eq $parsedFast.PSObject.Properties['files']) | Should -BeTrue
+            @($parsedFast.inventory).Count | Should -Be 3
+            $parsedFast.summary.totalDiscovered | Should -Be 3
+            $parsedFast.summary.included | Should -Be 2
+            $parsedFast.summary.skipped | Should -Be 1
+
+            # 2. -ListOnly -DeepScan -AsJson detects disguised binary and still omits "files"
+            $deepJson = Convert-ArchiveToText -ArchivePath $zipPath -ListOnly -DeepScan -AsJson
+            $parsedDeep = $deepJson | ConvertFrom-Json
+            ($null -eq $parsedDeep.PSObject.Properties['files']) | Should -BeTrue
+            $parsedDeep.summary.included | Should -Be 1
+            $parsedDeep.summary.skipped | Should -Be 2
+            ($parsedDeep.inventory | Where-Object { $_.relativePath -eq 'disguised.txt' }).status | Should -Be 'Skipped'
+
+            # 3. -ListOnly -AsJson -SaveReport writes <BaseName>.json omitting "files"
+            $savedRes = Convert-ArchiveToText -ArchivePath $zipPath -ListOnly -AsJson -SaveReport -PassThru
+            $savedRes.ExitCode | Should -Be 0
+            $savedRes.OutputFormat | Should -Be 'JSON'
+            $savedRes.OutputPath | Should -Be $defaultJsonPath
+            (Test-Path -LiteralPath $defaultJsonPath) | Should -BeTrue
+
+            $parsedSaved = [System.IO.File]::ReadAllText($defaultJsonPath, $utf8) | ConvertFrom-Json
+            ($null -eq $parsedSaved.PSObject.Properties['files']) | Should -BeTrue
+            @($parsedSaved.inventory).Count | Should -Be 3
+
+            # 4. -ListOnly -SaveReport with .json OutputPath auto-detects JSON mode and omits "files"
+            $autoSavedRes = Convert-ArchiveToText -ArchivePath $zipPath -OutputPath $customJsonPath -ListOnly -SaveReport -PassThru
+            $autoSavedRes.OutputFormat | Should -Be 'JSON'
+            $parsedAuto = [System.IO.File]::ReadAllText($customJsonPath, $utf8) | ConvertFrom-Json
+            ($null -eq $parsedAuto.PSObject.Properties['files']) | Should -BeTrue
+        }
+
+        It 'Preserves Persian, Arabic, CJK, backslashes, quotes, and control characters accurately across JSON round-trip' {
+            $zipPath = Join-Path $script:WorkDir 'JsonUnicode.zip'
+            $utf8 = [System.Text.UTF8Encoding]::new($false)
+
+            $persianContent = "سلام دنیا! مسیر ویندوز: C:\Users\Test\file.txt`n"
+            $arabicContent = "مرحبا بالعالم! `"اقتباس`" و \مسار\`n"
+            $cjkAndEscapes = "中文 / 日本語テスト`t`"quoted`"\path\" + [char]27 + "[32mOK" + [char]27 + "[0m`n"
+
+            $persianBytes = $utf8.GetBytes($persianContent)
+            $arabicBomBytes = [byte[]]@(0xEF, 0xBB, 0xBF) + $utf8.GetBytes($arabicContent)
+            $cjkBytes = $utf8.GetBytes($cjkAndEscapes)
+
+            New-TestZipFromHashtables -ZipPath $zipPath -Entries @(
+                @{ Path = '01_persian.txt'; Bytes = $persianBytes },
+                @{ Path = '02_arabic.txt'; Bytes = $arabicBomBytes },
+                @{ Path = '03_cjk_special.txt'; Bytes = $cjkBytes }
+            )
+
+            $res = Convert-ArchiveToText -ArchivePath $zipPath -AsJson -PassThru
+            $res.ExitCode | Should -Be 0
+
+            $parsed = [System.IO.File]::ReadAllText($res.OutputPath, $utf8) | ConvertFrom-Json
+            @($parsed.files).Count | Should -Be 3
+            $parsed.files[0].content | Should -BeExactly $persianContent
+            $parsed.files[1].content | Should -BeExactly $arabicContent
+            $parsed.files[1].encoding | Should -Be 'UTF-8 (BOM)'
+            $parsed.files[2].content | Should -BeExactly $cjkAndEscapes
+        }
+
+        It 'Serializes empty (0-file) and single-file archives with genuine JSON arrays for inventory and files' {
+            $emptyZip = Join-Path $script:WorkDir 'EmptyJson.zip'
+            $singleZip = Join-Path $script:WorkDir 'SingleJson.zip'
+            $utf8 = [System.Text.UTF8Encoding]::new($false)
+
+            New-TestZipFromHashtables -ZipPath $emptyZip -Entries @()
+            New-TestZipFromHashtables -ZipPath $singleZip -Entries @(
+                @{ Path = 'only.txt'; Bytes = $utf8.GetBytes("single item`n") }
+            )
+
+            $emptyJson = Convert-ArchiveToText -ArchivePath $emptyZip -AsJson -Stdout
+            $emptyJson | Should -Match '"inventory"\s*:\s*\[\s*\]'
+            $emptyJson | Should -Match '"files"\s*:\s*\[\s*\]'
+            $parsedEmpty = $emptyJson | ConvertFrom-Json
+            $parsedEmpty.summary.totalDiscovered | Should -Be 0
+            @($parsedEmpty.inventory).Count | Should -Be 0
+            @($parsedEmpty.files).Count | Should -Be 0
+
+            $singleJson = Convert-ArchiveToText -ArchivePath $singleZip -AsJson -Stdout
+            $singleJson | Should -Match '"inventory"\s*:\s*\['
+            $singleJson | Should -Match '"files"\s*:\s*\['
+            $parsedSingle = $singleJson | ConvertFrom-Json
+            @($parsedSingle.inventory).Count | Should -Be 1
+            @($parsedSingle.files).Count | Should -Be 1
+            $parsedSingle.files[0].relativePath | Should -Be 'only.txt'
+        }
+
+        It 'Reports partial success (exitCode 2) in JSON summary and $LASTEXITCODE when file decoding fails' {
+            $zipPath = Join-Path $script:WorkDir 'JsonPartial.zip'
+            $utf8 = [System.Text.UTF8Encoding]::new($false)
+            $badUtf8 = [byte[]]@(0x41, 0x42, 0xC0, 0xAF, 0xFE, 0xFF, 0x43)
+
+            New-TestZipFromHashtables -ZipPath $zipPath -Entries @(
+                @{ Path = 'good.txt'; Bytes = $utf8.GetBytes("valid text`n") },
+                @{ Path = 'broken.txt'; Bytes = $badUtf8 }
+            )
+
+            # File mode
+            $res = Convert-ArchiveToText -ArchivePath $zipPath -AsJson -FallbackEncodingCodePage 0 -PassThru
+            $res.ExitCode | Should -Be 2
+            $LASTEXITCODE | Should -Be 2
+            $parsedFile = [System.IO.File]::ReadAllText($res.OutputPath, $utf8) | ConvertFrom-Json
+            $parsedFile.summary.included | Should -Be 1
+            $parsedFile.summary.failed | Should -Be 1
+            $parsedFile.summary.exitCode | Should -Be 2
+            $parsedFile.summary.overallStatus | Should -Be 'COMPLETED WITH FILE ERRORS (PARTIAL SUCCESS)'
+            ($parsedFile.inventory | Where-Object { $_.relativePath -eq 'broken.txt' }).status | Should -Be 'Failed'
+            @($parsedFile.files).Count | Should -Be 1
+            $parsedFile.files[0].relativePath | Should -Be 'good.txt'
+
+            # Stdout piping mode
+            $stdoutJson = Convert-ArchiveToText -ArchivePath $zipPath -AsJson -Stdout -FallbackEncodingCodePage 0
+            $LASTEXITCODE | Should -Be 2
+            $parsedStdout = $stdoutJson | ConvertFrom-Json
+            $parsedStdout.summary.exitCode | Should -Be 2
+            $parsedStdout.summary.failed | Should -Be 1
+        }
+
+        It 'Enforces overwrite protection (-Force) for .json files and rejects conflicting stdout parameter combinations' {
+            $zipPath = Join-Path $script:WorkDir 'JsonGuards.zip'
+            $jsonPath = Join-Path $script:WorkDir 'JsonGuards.json'
+            $utf8 = [System.Text.UTF8Encoding]::new($false)
+
+            New-TestZipFromHashtables -ZipPath $zipPath -Entries @(
+                @{ Path = 'a.txt'; Bytes = $utf8.GetBytes("data`n") }
+            )
+            [System.IO.File]::WriteAllText($jsonPath, '{"protected":true}', $utf8)
+
+            { Convert-ArchiveToText -ArchivePath $zipPath -AsJson -ErrorAction Stop } | Should -Throw '*already exists*'
+            [System.IO.File]::ReadAllText($jsonPath, $utf8) | Should -Be '{"protected":true}'
+
+            $forced = Convert-ArchiveToText -ArchivePath $zipPath -AsJson -Force -PassThru
+            $forced.ExitCode | Should -Be 0
+            ([System.IO.File]::ReadAllText($jsonPath, $utf8) | ConvertFrom-Json).product | Should -Be 'ArchiveLens'
+
+            { Convert-ArchiveToText -ArchivePath $zipPath -Stdout -OutputPath $jsonPath -ErrorAction Stop } | Should -Throw '*Cannot combine -Stdout*'
+            { Convert-ArchiveToText -ArchivePath $zipPath -Stdout -PassThru -ErrorAction Stop } | Should -Throw '*Cannot combine -PassThru*'
+            { Convert-ArchiveToText -ArchivePath $zipPath -AsJson -Stdout -PassThru -ErrorAction Stop } | Should -Throw '*Cannot combine -PassThru*'
+            { Convert-ArchiveToText -ArchivePath $zipPath -Stdout -SaveReport -ErrorAction Stop } | Should -Throw '*Cannot combine -SaveReport*'
+            { Convert-ArchiveToText -ArchivePath $zipPath -ListOnly -AsJson -PassThru -ErrorAction Stop } | Should -Throw '*Cannot combine -PassThru*'
+        }
+
+        It 'Streams pure UTF-8 JSON and text to stdout with accurate exit codes (0 and 2) and zero banner pollution via ArchiveToText.ps1' {
+            $okZip = Join-Path $script:WorkDir 'CliJsonOk.zip'
+            $partialZip = Join-Path $script:WorkDir 'CliJsonPartial.zip'
+            $utf8 = [System.Text.UTF8Encoding]::new($false)
+            $persianText = "سلام از خروجی استاندارد!`n"
+
+            New-TestZipFromHashtables -ZipPath $okZip -Entries @(
+                @{ Path = 'persian.txt'; Bytes = $utf8.GetBytes($persianText) }
+            )
+            New-TestZipFromHashtables -ZipPath $partialZip -Entries @(
+                @{ Path = 'broken.txt'; Bytes = [byte[]]@(0x41, 0xC0, 0xAF, 0xFE, 0xFF) }
+            )
+
+            $pwshExe = (Get-Process -Id $PID).Path
+
+            function Invoke-CliCaptured
+            {
+                param([string]$ArgumentLine)
+                $psi = [System.Diagnostics.ProcessStartInfo]::new()
+                $psi.FileName = $pwshExe
+                $psi.Arguments = $ArgumentLine
+                $psi.RedirectStandardOutput = $true
+                $psi.RedirectStandardError = $true
+                $psi.StandardOutputEncoding = $utf8
+                $psi.StandardErrorEncoding = $utf8
+                $psi.UseShellExecute = $false
+                $psi.CreateNoWindow = $true
+
+                $proc = [System.Diagnostics.Process]::Start($psi)
+                try
+                {
+                    $outTask = $proc.StandardOutput.ReadToEndAsync()
+                    $errTask = $proc.StandardError.ReadToEndAsync()
+                    $proc.WaitForExit()
+                    return [PSCustomObject]@{
+                        ExitCode = $proc.ExitCode
+                        StdOut   = $outTask.GetAwaiter().GetResult()
+                        StdErr   = $errTask.GetAwaiter().GetResult()
+                    }
+                }
+                finally
+                {
+                    $proc.Dispose()
+                }
+            }
+
+            # Run 1: Full JSON to stdout via -Stdout with Persian UTF-8 round-trip (ExitCode 0)
+            $runOk = Invoke-CliCaptured "-NoLogo -NoProfile -ExecutionPolicy Bypass -File `"$script:CliScriptPath`" `"$okZip`" -AsJson -Stdout"
+            $runOk.ExitCode | Should -Be 0
+            $runOk.StdErr | Should -BeNullOrEmpty
+            $parsedOk = $runOk.StdOut | ConvertFrom-Json
+            $parsedOk.product | Should -Be 'ArchiveLens'
+            $parsedOk.files[0].content | Should -BeExactly $persianText
+
+            # Run 2: Full Text to stdout via -Stdout with zero banner pollution (ExitCode 0)
+            $runText = Invoke-CliCaptured "-NoLogo -NoProfile -ExecutionPolicy Bypass -File `"$script:CliScriptPath`" `"$okZip`" -Stdout"
+            $runText.ExitCode | Should -Be 0
+            $runText.StdErr | Should -BeNullOrEmpty
+            $runText.StdOut | Should -Match 'Output Report Path : \(stdout\)'
+            $runText.StdOut | Should -Match 'سلام از خروجی استاندارد!'
+            $runText.StdOut | Should -Not -Match 'Summary Counts: Discovered='
+
+            # Run 3: -ListOnly -AsJson to stdout omits "files" (ExitCode 0)
+            $runList = Invoke-CliCaptured "-NoLogo -NoProfile -ExecutionPolicy Bypass -File `"$script:CliScriptPath`" `"$okZip`" -ListOnly -AsJson"
+            $runList.ExitCode | Should -Be 0
+            $runList.StdErr | Should -BeNullOrEmpty
+            $parsedList = $runList.StdOut | ConvertFrom-Json
+            ($null -eq $parsedList.PSObject.Properties['files']) | Should -BeTrue
+            @($parsedList.inventory).Count | Should -Be 1
+
+            # Run 4: Partial success to stdout via -Stdout propagates ExitCode 2 cleanly
+            $runPartial = Invoke-CliCaptured "-NoLogo -NoProfile -ExecutionPolicy Bypass -File `"$script:CliScriptPath`" `"$partialZip`" -AsJson -Stdout -FallbackEncodingCodePage 0"
+            $runPartial.ExitCode | Should -Be 2
+            $parsedPartial = $runPartial.StdOut | ConvertFrom-Json
+            $parsedPartial.summary.exitCode | Should -Be 2
+            $parsedPartial.summary.failed | Should -Be 1
+        }
+
+        It 'Preserves default .txt fallback for -OutputPath $null/"" in text mode and warns cleanly on -ListOnly -OutputPath without -SaveReport' {
+            $zipPath = Join-Path $script:WorkDir 'EdgeCompat.zip'
+            $expectedTxt = Join-Path $script:WorkDir 'EdgeCompat.txt'
+            $ignoredJson = Join-Path $script:WorkDir 'IgnoredListOnly.json'
+            $utf8 = [System.Text.UTF8Encoding]::new($false)
+
+            New-TestZipFromHashtables -ZipPath $zipPath -Entries @(
+                @{ Path = 'sample.txt'; Bytes = $utf8.GetBytes("compat check`n") }
+            )
+
+            # 1. Text mode with explicit $null or empty OutputPath must fall back to <BaseName>.txt (not stdout)
+            $resNull = Convert-ArchiveToText -ArchivePath $zipPath -OutputPath $null -PassThru
+            $resNull.ExitCode | Should -Be 0
+            $resNull.OutputFormat | Should -Be 'Text'
+            $resNull.OutputPath | Should -Be $expectedTxt
+            (Test-Path -LiteralPath $expectedTxt) | Should -BeTrue
+
+            $resEmpty = Convert-ArchiveToText -ArchivePath $zipPath -OutputPath '' -Force -PassThru
+            $resEmpty.ExitCode | Should -Be 0
+            $resEmpty.OutputPath | Should -Be $expectedTxt
+
+            # 2. -ListOnly with a file OutputPath and no -SaveReport emits a warning and writes no file
+            $warnOut = $null
+            $jsonOut = Convert-ArchiveToText -ArchivePath $zipPath -ListOnly -OutputPath $ignoredJson -WarningVariable warnOut -WarningAction SilentlyContinue
+            (Test-Path -LiteralPath $ignoredJson) | Should -BeFalse
+            ($warnOut -join ' ') | Should -Match '-SaveReport'
+            ($jsonOut | ConvertFrom-Json).summary.totalDiscovered | Should -Be 1
+
+            # 3. ArchiveToText.ps1 routes that warning to stderr so piped stdout JSON stays uncorrupted
+            $pwshExe = (Get-Process -Id $PID).Path
+            $psi = [System.Diagnostics.ProcessStartInfo]::new()
+            $psi.FileName = $pwshExe
+            $psi.Arguments = "-NoLogo -NoProfile -ExecutionPolicy Bypass -File `"$script:CliScriptPath`" `"$zipPath`" -ListOnly -OutputPath `"$ignoredJson`""
+            $psi.RedirectStandardOutput = $true
+            $psi.RedirectStandardError = $true
+            $psi.StandardOutputEncoding = $utf8
+            $psi.StandardErrorEncoding = $utf8
+            $psi.UseShellExecute = $false
+            $psi.CreateNoWindow = $true
+
+            $proc = [System.Diagnostics.Process]::Start($psi)
+            try
+            {
+                $stdOut = $proc.StandardOutput.ReadToEndAsync().GetAwaiter().GetResult()
+                $stdErr = $proc.StandardError.ReadToEndAsync().GetAwaiter().GetResult()
+                $proc.WaitForExit()
+                $proc.ExitCode | Should -Be 0
+                $stdErr | Should -Match 'WARNING:.*-SaveReport'
+                ($stdOut | ConvertFrom-Json).summary.totalDiscovered | Should -Be 1
+            }
+            finally
+            {
+                $proc.Dispose()
+            }
+        }
+    }
+
     Context 'CLI Script and CMD Wrapper Exit Code Verification' {
         It 'Returns ExitCode 0 on success and ExitCode 1 on fatal error via ArchiveToText.ps1' {
             $zipPath = Join-Path $script:WorkDir 'CliSuccess.zip'
@@ -917,7 +1397,7 @@ Describe 'ArchiveLens Core Functionality' {
             New-MockInstalledVersion -VersionString '0.1.0'
             New-MockInstalledVersion -VersionString '0.2.0'
 
-            # 1. Remove older than 0.2.0 (deletes 0.1.0, keeps 0.2.0 and 0.3.0)
+            # 1. Remove older than 0.2.0 (deletes 0.1.0, keeps 0.2.0 and current)
             Uninstall-ArchiveLens -RemoveOlderThan 'v0.2.0' -ModuleRoots $script:MockModuleRoots -InstallRoot $script:MockCliRoot -SkipEnvironmentPath -KeepLoadedSession -Confirm:$false
 
             foreach ($root in $script:MockModuleRoots)

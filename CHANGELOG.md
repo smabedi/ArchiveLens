@@ -5,6 +5,21 @@ All notable changes to **ArchiveLens** will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.5.0] - 2026-12-24
+
+### Added
+- Structured JSON Output (`-AsJson`) for automated pipelines, external tools, and CI/CD inspection, formatted with deterministic key ordering, UTF-8 (no BOM) encoding, LF line endings, and RFC 8259 compliant escaping (`schemaVersion: "1.0.0"`).
+- Universal stdout streaming switch (`-Stdout`) across full text reports, `-ListOnly` text inventories, and JSON reports—working identically in Windows PowerShell 5.1, PowerShell 7+, and Windows CMD without disk writes or summary banner pollution (with `-OutputPath -` and `-OutputPath $null` retained as compatibility aliases).
+- Automatic JSON mode detection whenever `-OutputPath` ends with `.json` (even if `-AsJson` is omitted).
+- Smart default `.json` output naming (`<BaseName>.json`, stripping compound `.tar.*` suffixes) when `-AsJson` is supplied without `-OutputPath`.
+- Seamless `-ListOnly -AsJson` composition: omits the `"files"` array and streams JSON metadata, summary, and inventory directly to stdout by default, or writes atomically to disk when combined with `-SaveReport`.
+- Added `OutputFormat` (`Text` or `JSON`) property to `-PassThru` summary objects.
+
+### Changed & Fixed
+- Extracted shared metadata exclusion rules (`Get-FileMetadataExclusion`), Pass 2 file verification (`Read-VerifiedEntryContent`), JSON serialization (`ConvertTo-ArchiveLensJsonReport`), and text report rendering (`Write-ArchiveLensTextReport`) into dedicated private helpers to eliminate code duplication between full extraction and `-ListOnly` modes.
+- Removed a stray trailing backtick in `ArchiveToText.ps1` and displayed `(Console Only - Not Saved)` when `-ListOnly` runs without `-SaveReport`.
+- Avoided creating an unused temporary extraction directory when `-ListOnly` runs without `-DeepScan` on compressed stream formats.
+
 ## [0.4.0] - 2026-11-26
 
 ### Added

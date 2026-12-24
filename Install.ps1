@@ -594,7 +594,7 @@ if ($Uninstall)
         )
     }
 
-    # Case 1: Default Global Uninstall (no version filter parameters supplied)
+    # Default global uninstall (no version filter parameters supplied)
     if ($uninstallFilterCount -eq 0)
     {
         Write-Host "Uninstalling all versions of ArchiveLens..." -ForegroundColor Cyan
@@ -616,7 +616,7 @@ if ($Uninstall)
         return
     }
 
-    # Cases 2, 3, 4: Targeted Version Uninstallation
+    # Targeted version uninstallation (-TargetVersion, -RemoveOlderThan, -RemoveOlderThanOrEqualTo)
     [scriptblock]$predicate = $null
     $reasonText = ''
 
