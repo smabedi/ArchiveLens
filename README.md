@@ -3,16 +3,16 @@
 **ArchiveLens** (`Convert-ArchiveToText` / `ArchiveToText`) is a security-conscious Windows command-line utility and
 PowerShell module that inspects `.zip`, `.rar`, `.7z`, `.tar`, `.gz`, `.tgz`, `.bz2`, `.xz`, and `.zst` archives (including
 compound `.tar.gz`, `.tar.bz2`, `.tar.xz`, and `.tar.zst` bundles) and consolidates their file inventory, diagnostics,
-and readable text contents into a single, deterministic UTF-8 `.txt` report.
+and readable text contents into a single, deterministic UTF-8 `.txt` or structured `.json` report.
 
 ## Purpose & Use Cases
 
-Modern Large Language Models (LLMs) and code analysis workflows frequently need to inspect an entire software
-repository, configuration bundle, or documentation archive at once. Uploading raw archives is often unsupported or
-opaque.
+Modern Large Language Models (LLMs), automated CI/CD checks, and code analysis workflows frequently need to inspect an
+entire software repository, configuration bundle, or documentation archive at once. Uploading raw archives is often
+unsupported or opaque.
 
-ArchiveLens solves this by producing a **self-contained inspection report** that allows both humans and LLMs to
-immediately see:
+ArchiveLens solves this by producing a **self-contained inspection report** (human/LLM-readable text or machine-readable
+JSON) that immediately shows:
 
 - Which archive was processed, when, and whether any errors occurred.
 - A complete, deterministically sorted inventory of every file inside the archive.
@@ -25,6 +25,11 @@ immediately see:
 
 - **Cross-Shell Usability:** Use `Convert-ArchiveToText` (or alias `ArchiveToText`) in **PowerShell 7** and **Windows
   PowerShell 5.1**, or `ArchiveToText` directly in **Windows CMD**.
+- **Structured JSON Output (`-AsJson`) & Universal Stdout Piping (`-Stdout`):** Emit deterministic, RFC 8259 compliant
+  UTF-8 (no BOM) JSON or text reports either to disk or directly to `stdout` for seamless integration with
+  `ConvertFrom-Json`, `jq`, `Set-Clipboard`, Python, and CI/CD pipelines.
+- **Fast Dry-Run Inventory (`-ListOnly` / `-DeepScan`):** Inspect archive contents without embedding full file text,
+  with optional byte-level classification via `-DeepScan`.
 - **Comprehensive Archive & Stream Support:**
     - `.zip`: Native `.NET` streaming inspection (`System.IO.Compression`).
     - `.rar`, `.7z`, `.tar`: Automated **7-Zip (`7z.exe`)** container inspection and extraction.
@@ -63,18 +68,18 @@ ArchiveLens installs per-user with **side-by-side semantic versioning** and **do
 Clone or download this repository and open **PowerShell** in the project folder:
 
 ```powershell
-# Default install: installs 0.3.0 into Modules\ArchiveLens\0.3.0\ alongside any other versions
+# Default install: installs 0.5.0 into Modules\ArchiveLens\0.5.0\ alongside any other versions
 .\Install.ps1 -AddToPath
 
-# Install 0.3.0 and remove any older version folders (< 0.3.0)
+# Install 0.5.0 and remove any older version folders (< 0.5.0)
 .\Install.ps1 -RemoveOlderVersions -AddToPath
 
-# Clean install: install 0.3.0 and delete all other version folders
+# Clean install: install 0.5.0 and delete all other version folders
 .\Install.ps1 -CleanInstall -AddToPath
 ```
 
 This script:
-1. Copies the `ArchiveLens` module to versioned subdirectories under your user PowerShell module directories for both **PowerShell 7** (`Documents\PowerShell\Modules\ArchiveLens\0.3.0`) and **Windows PowerShell 5.1** (`Documents\WindowsPowerShell\Modules\ArchiveLens\0.3.0`).
+1. Copies the `ArchiveLens` module to versioned subdirectories under your user PowerShell module directories for both **PowerShell 7** (`Documents\PowerShell\Modules\ArchiveLens\0.5.0`) and **Windows PowerShell 5.1** (`Documents\WindowsPowerShell\Modules\ArchiveLens\0.5.0`).
 2. Installs the command-line wrapper (`ArchiveToText.cmd` and runtime scripts) to `%LOCALAPPDATA%\Programs\ArchiveLens\bin`.
 3. Adds `%LOCALAPPDATA%\Programs\ArchiveLens\bin` to your user `PATH` (when `-AddToPath` is specified).
 
@@ -82,7 +87,7 @@ This script:
 
 Once installed, you do **not** need to keep the downloaded release folder to uninstall or manage versions. You can run the built-in `Uninstall-ArchiveLens` cmdlet from any PowerShell window (or use `.\Install.ps1 -Uninstall` from the repository folder).
 
-All version parameters accept strings with or without a leading `v`/`V` prefix (e.g., `0.2.0` or `v0.2.0`):
+All version parameters accept strings with or without a leading `v`/`V` prefix (e.g., `0.4.0` or `v0.4.0`):
 
 ```powershell
 # Default uninstall: removes all installed versions, the CLI wrapper, and the User PATH entry
@@ -91,11 +96,11 @@ Uninstall-ArchiveLens
 # Remove only a specific version
 Uninstall-ArchiveLens -TargetVersion v0.1.0
 
-# Remove versions strictly older than 0.3.0
-Uninstall-ArchiveLens -RemoveOlderThan 0.3.0
+# Remove versions strictly older than 0.5.0
+Uninstall-ArchiveLens -RemoveOlderThan 0.5.0
 
-# Remove versions older than or equal to 0.2.0
-Uninstall-ArchiveLens -RemoveOlderThanOrEqualTo v0.2.0
+# Remove versions older than or equal to 0.4.0
+Uninstall-ArchiveLens -RemoveOlderThanOrEqualTo v0.4.0
 ```
 
 *(Note: All flags above are also supported on `.\Install.ps1 -Uninstall`.)*
@@ -109,59 +114,138 @@ If a targeted uninstallation leaves zero versions of `ArchiveLens` on the system
 ### PowerShell (5.1 & 7+)
 
 ```powershell
-# Basic usage (outputs C:\Projects\MyRepo.txt)
+# Basic text report (outputs C:\Projects\MyRepo.txt)
 Convert-ArchiveToText "C:\Projects\MyRepo.zip"
+
+# Stream a full text report straight to stdout / clipboard (no file created)
+Convert-ArchiveToText "C:\Projects\MyRepo.zip" -Stdout | Set-Clipboard
+
+# Stream a dry-run text inventory to stdout for filtering
+Convert-ArchiveToText "C:\Projects\MyRepo.zip" -ListOnly -Stdout | Select-String '\[Skipped'
 
 # Extract a compound .tar.gz archive (outputs C:\Releases\Source.txt)
 Convert-ArchiveToText "C:\Releases\Source.tar.gz"
 
-# Specify a custom output path, filter sensitive files (.env, keys), and overwrite existing report
-Convert-ArchiveToText "C:\Backups\App.7z" -OutputPath "C:\Reports\AppReport.txt" -ExcludeSensitive -Force
+# Generate structured JSON report (outputs C:\Projects\MyRepo.json)
+Convert-ArchiveToText "C:\Projects\MyRepo.zip" -AsJson
+
+# Auto-detect JSON mode from .json extension, exclude secrets, and overwrite
+Convert-ArchiveToText "C:\Backups\App.7z" -OutputPath "C:\Reports\AppReport.json" -ExcludeSensitive -Force
+
+# Pipe pure JSON directly to stdout for PowerShell automation
+$data = Convert-ArchiveToText "C:\Projects\MyRepo.zip" -AsJson -Stdout | ConvertFrom-Json
+$data.files | Where-Object { $_.relativePath -like '*.ps1' }
+
+# Fast dry-run JSON inventory to stdout (omits "files" array, writes nothing to disk)
+$inv = Convert-ArchiveToText "C:\Projects\MyRepo.zip" -ListOnly -AsJson | ConvertFrom-Json
+$inv.summary
+
+# Save a deep-scanned JSON inventory (omits "files") to disk
+Convert-ArchiveToText "C:\Projects\MyRepo.zip" -ListOnly -DeepScan -AsJson -SaveReport -Force
 
 # Exclude specific glob patterns and return a summary object for scripting
 $result = Convert-ArchiveToText "C:\Projects\Web.tar.zst" -ExcludePattern '*.min.js', 'dist/*' -PassThru
 ```
 
-### Windows Command Prompt (`cmd.exe`)
+### Windows Command Prompt (`cmd.exe`) & Pipelines
 
 ```cmd
 ArchiveToText "C:\Projects\MyRepo.zip"
 ArchiveToText "C:\Releases\Source.tar.xz" "C:\Reports\SourceReport.txt" -ExcludeSensitive -Force
+
+REM Stream full text report to clipboard without creating a file
+ArchiveToText "C:\Projects\MyRepo.zip" -Stdout | clip
+
+REM Generate JSON file (outputs C:\Projects\MyRepo.json)
+ArchiveToText "C:\Projects\MyRepo.zip" -AsJson
+
+REM Pipe pure UTF-8 JSON to jq in CI/CD or automation scripts
+ArchiveToText "C:\Projects\MyRepo.zip" -AsJson -Stdout | jq ".summary"
+ArchiveToText "C:\Projects\MyRepo.zip" -ListOnly -AsJson | jq ".inventory[] | select(.status == \"Skipped\")"
 ```
 
 ---
 
 ## Parameters
 
-| Parameter                   | Type       | Default          | Description                                                                                         |
-|:----------------------------|:-----------|:-----------------|:----------------------------------------------------------------------------------------------------|
-| `-ArchivePath`              | `string`   | *(Prompted)*     | Path to input archive (`.zip`, `.rar`, `.7z`, `.tar`, `.gz`, `.tgz`, `.bz2`, `.xz`, `.zst`).        |
-| `-OutputPath`               | `string`   | `<BaseName>.txt` | Destination path for the UTF-8 report (strips `.tar.*` suffixes automatically).                     |
-| `-SevenZipPath`             | `string`   | Auto-detected    | Explicit path to `7z.exe` for non-ZIP formats.                                                      |
-| `-IncludeGit`               | `switch`   | `$false`         | Includes files inside `.git/` directories (excluded by default).                                    |
-| `-ExcludeSensitive`         | `switch`   | `$false`         | Excludes common credential files (`.env*`, `*.pem`, `*.key`, `id_rsa*`, `*.pfx`, `*.kdbx`, etc.).   |
-| `-ExcludePattern`           | `string[]` | `@()`            | Wildcard patterns (e.g., `'*.min.js'`, `'node_modules/*'`) to exclude.                              |
-| `-MaxFileSizeMB`            | `int`      | `10`             | Maximum size (MB) for an individual file to be decoded as text (`1`–`500`).                         |
-| `-MaxTotalSizeMB`           | `int`      | `250`            | Maximum cumulative uncompressed archive size (MB) allowed (`1`–`10000`).                            |
-| `-MaxEntryCount`            | `int`      | `10000`          | Maximum archive entries allowed before aborting extraction (`1`–`500000`).                          |
-| `-FallbackEncodingCodePage` | `int`      | `1252`           | Fallback code page when strict UTF-8 fails (e.g., `1256` for Persian/Arabic; `0` to disable).       |
-| `-ListOnly`                 | `switch`   | `$false`         | Scans archive and outputs Section A and Section B to console without extracting contents.           |
-| `-DeepScan`                 | `switch`   | `$false`         | Modifies `-ListOnly` to perform a temporary extraction for precise, byte-level file classification. |
-| `-SaveReport`               | `switch`   | `$false`         | When used with `-ListOnly`, writes the inventory report to `-OutputPath`.                           |
-| `-NoInteractive`            | `switch`   | `$false`         | Disables interactive `Read-Host` prompts when `-ArchivePath` is omitted.                            |
-| `-PassThru`                 | `switch`   | `$false`         | Emits a `PSCustomObject` with run counts, timestamps, status, and exit code.                        |
-| `-Force`                    | `switch`   | `$false`         | Overwrites `-OutputPath` if the file already exists.                                                |
+| Parameter                   | Type       | Default                     | Description                                                                                                                                              |
+|:----------------------------|:-----------|:----------------------------|:---------------------------------------------------------------------------------------------------------------------------------------------------------|
+| `-ArchivePath`              | `string`   | *(Prompted)*                | Path to input archive (`.zip`, `.rar`, `.7z`, `.tar`, `.gz`, `.tgz`, `.bz2`, `.xz`, `.zst`).                                                             |
+| `-OutputPath`               | `string`   | `<BaseName>.txt` or `.json` | Destination path (strips `.tar.*` suffixes automatically). Ending with `.json` auto-enables JSON mode. Accepts `-` or `$null` as a `-Stdout` alias.     |
+| `-AsJson`                   | `switch`   | `$false`                    | Emits structured UTF-8 (no BOM) JSON instead of the text report. Defaults output extension to `.json`.                                                   |
+| `-Stdout`                   | `switch`   | `$false`                    | Streams the report (text, JSON, or `-ListOnly`) directly to `stdout` without writing a file to disk.                                                     |
+| `-SevenZipPath`             | `string`   | Auto-detected               | Explicit path to `7z.exe` for non-ZIP formats.                                                                                                           |
+| `-IncludeGit`               | `switch`   | `$false`                    | Includes files inside `.git/` directories (excluded by default).                                                                                         |
+| `-ExcludeSensitive`         | `switch`   | `$false`                    | Excludes common credential files (`.env*`, `*.pem`, `*.key`, `id_rsa*`, `*.pfx`, `*.kdbx`, etc.).                                                        |
+| `-ExcludePattern`           | `string[]` | `@()`                       | Wildcard patterns (e.g., `'*.min.js'`, `'node_modules/*'`) to exclude.                                                                                   |
+| `-MaxFileSizeMB`            | `int`      | `10`                        | Maximum size (MB) for an individual file to be decoded as text (`1`–`500`).                                                                              |
+| `-MaxTotalSizeMB`           | `int`      | `250`                       | Maximum cumulative uncompressed archive size (MB) allowed (`1`–`10000`).                                                                                 |
+| `-MaxEntryCount`            | `int`      | `10000`                     | Maximum archive entries allowed before aborting extraction (`1`–`500000`).                                                                               |
+| `-FallbackEncodingCodePage` | `int`      | `1252`                      | Fallback code page when strict UTF-8 fails (e.g., `1256` for Persian/Arabic; `0` to disable).                                                            |
+| `-ListOnly`                 | `switch`   | `$false`                    | Scans archive without extracting file contents (prints Sections A, B, C, E to console or `-Stdout` in text mode, or emits JSON without `"files"` to stdout). |
+| `-DeepScan`                 | `switch`   | `$false`                    | Modifies `-ListOnly` to perform a temporary extraction for precise, byte-level file classification.                                                      |
+| `-SaveReport`               | `switch`   | `$false`                    | When used with `-ListOnly`, writes the inventory report (text or JSON) to `-OutputPath`.                                                                 |
+| `-NoInteractive`            | `switch`   | `$false`                    | Disables interactive `Read-Host` prompts when `-ArchivePath` is omitted.                                                                                 |
+| `-PassThru`                 | `switch`   | `$false`                    | Emits a `PSCustomObject` with run counts, timestamps, output format, status, and exit code.                                                              |
+| `-Force`                    | `switch`   | `$false`                    | Overwrites `-OutputPath` if the file already exists.                                                                                                     |
 
 ---
 
 ## Report Structure & Exit Codes
 
-Every generated report is encoded in **UTF-8 (no BOM)** with normalized LF (`\n`) line endings and contains five sections:
+### Text Report Format (Default)
+
+Every generated text report is encoded in **UTF-8 (no BOM)** with normalized LF (`\n`) line endings and contains five sections:
 1. **Section A — Report Header and Summary:** Archive metadata, UTC timestamps, file counts, total bytes scanned, and overall status.
 2. **Section B — Complete File Inventory:** Deterministically sorted table of every file (`[Text]`, `[Skipped]`, `[Excluded]`, or `[Failed]`), byte size, detected encoding, and classification reason.
 3. **Section C — Skipped, Excluded, and Failed Files:** Focused diagnostic list of all non-included files.
 4. **Section D — Readable File Contents:** Verbatim text contents enclosed between `BEGIN FILE: <path>` and `END FILE: <path>` delimiters.
 5. **Section E — Final Status:** Verification footer and summary counts.
+
+### Structured JSON Format (`-AsJson`)
+
+When `-AsJson` is specified or `-OutputPath` ends with `.json`, ArchiveLens emits deterministic, indented **UTF-8 (no BOM)** JSON conforming to `schemaVersion` `"1.0.0"`:
+
+```json
+{
+  "schemaVersion": "1.0.0",
+  "product": "ArchiveLens",
+  "version": "0.5.0",
+  "archivePath": "C:\\path\\archive.zip",
+  "archiveFormat": "ZIP",
+  "startTimeUtc": "2026-12-24T09:00:00.000Z",
+  "endTimeUtc": "2026-12-24T09:00:01.250Z",
+  "summary": {
+    "totalDiscovered": 10,
+    "included": 8,
+    "skipped": 1,
+    "excluded": 1,
+    "failed": 0,
+    "totalBytesScanned": 1048576,
+    "overallStatus": "COMPLETED SUCCESSFULLY",
+    "exitCode": 0
+  },
+  "inventory": [
+    {
+      "relativePath": "src/index.js",
+      "sizeBytes": 1024,
+      "status": "Text",
+      "encoding": "UTF-8",
+      "reason": "Included"
+    }
+  ],
+  "files": [
+    {
+      "relativePath": "src/index.js",
+      "encoding": "UTF-8",
+      "sizeBytes": 1024,
+      "content": "console.log('hello');\n"
+    }
+  ]
+}
+```
+
+When `-ListOnly` is combined with `-AsJson` (or a `.json` target), the `"files"` array is omitted so only metadata, `summary`, and `inventory` are emitted.
 
 ### Exit Codes
 
