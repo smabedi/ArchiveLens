@@ -251,7 +251,7 @@
 
     # 2. Resolve and validate ArchivePath (prompting interactively if omitted)
     $promptedInteractively = $false
-    if ([string]::IsNullOrWhiteSpace($ArchivePath))
+    if ( [string]::IsNullOrWhiteSpace($ArchivePath))
     {
         if ($NoInteractive -or [Console]::IsInputRedirected)
         {
@@ -262,7 +262,7 @@
 
         $ArchivePath = Read-Host "Enter the full path to the input archive ($script:SupportedExtensionsDisplay)"
         $promptedInteractively = $true
-        if ([string]::IsNullOrWhiteSpace($ArchivePath))
+        if ( [string]::IsNullOrWhiteSpace($ArchivePath))
         {
             $errMsg = "No archive path was provided. Operation cancelled."
             Write-Error -Message $errMsg -Category InvalidArgument
@@ -276,7 +276,7 @@
     }
     catch
     {
-        $errMsg = "Invalid input archive path '$ArchivePath': $($_.Exception.Message)"
+        $errMsg = "Invalid input archive path '$ArchivePath': $( $_.Exception.Message )"
         Write-Error -Message $errMsg -Category InvalidArgument
         throw
     }
@@ -292,7 +292,7 @@
     if ($null -eq $formatInfo)
     {
         $archiveExtension = [System.IO.Path]::GetExtension($resolvedArchivePath).ToLowerInvariant()
-        $errMsg = "Unsupported archive extension '$archiveExtension' for '$resolvedArchivePath'. Supported formats in v$($script:ModuleVersion) are $script:SupportedExtensionsDisplay."
+        $errMsg = "Unsupported archive extension '$archiveExtension' for '$resolvedArchivePath'. Supported formats in v$( $script:ModuleVersion ) are $script:SupportedExtensionsDisplay."
         Write-Error -Message $errMsg -Category InvalidArgument
         throw [System.NotSupportedException]::new($errMsg)
     }
@@ -305,12 +305,26 @@
 
     if ($shouldWriteToDisk)
     {
-        $defaultExtension = if ($isJsonMode) { '.json' } else { '.txt' }
+        $defaultExtension = if ($isJsonMode)
+        {
+            '.json'
+        }
+        else
+        {
+            '.txt'
+        }
         $defaultOutputCandidate = Get-ArchiveDefaultOutputPath -ArchivePath $resolvedArchivePath -Extension $defaultExtension
 
         if (-not $outputPathBound -and $promptedInteractively -and -not $NoInteractive)
         {
-            $promptFormatLabel = if ($isJsonMode) { 'JSON' } else { 'text' }
+            $promptFormatLabel = if ($isJsonMode)
+            {
+                'JSON'
+            }
+            else
+            {
+                'text'
+            }
             $userOut = Read-Host "Enter output $promptFormatLabel file path (press Enter for default: $defaultOutputCandidate)"
             if (-not [string]::IsNullOrWhiteSpace($userOut))
             {
@@ -344,7 +358,7 @@
 
     if ($shouldWriteToDisk)
     {
-        if ([string]::IsNullOrWhiteSpace($OutputPath))
+        if ( [string]::IsNullOrWhiteSpace($OutputPath))
         {
             $resolvedOutputPath = $defaultOutputCandidate
         }
@@ -356,14 +370,14 @@
             }
             catch
             {
-                $errMsg = "Invalid output file path '$OutputPath': $($_.Exception.Message)"
+                $errMsg = "Invalid output file path '$OutputPath': $( $_.Exception.Message )"
                 Write-Error -Message $errMsg -Category InvalidArgument
                 throw
             }
         }
 
         # Reject OutputPath equal to ArchivePath
-        if ([string]::Equals($resolvedArchivePath, $resolvedOutputPath, [System.StringComparison]::OrdinalIgnoreCase))
+        if ( [string]::Equals($resolvedArchivePath, $resolvedOutputPath, [System.StringComparison]::OrdinalIgnoreCase))
         {
             $errMsg = "OutputPath '$resolvedOutputPath' cannot be the same as the input ArchivePath."
             Write-Error -Message $errMsg -Category InvalidArgument
@@ -400,7 +414,7 @@
     if ($formatInfo.RequiresSevenZip)
     {
         $sevenZipExe = Find-SevenZipExecutable -ExplicitPath $SevenZipPath
-        if ([string]::IsNullOrWhiteSpace($sevenZipExe))
+        if ( [string]::IsNullOrWhiteSpace($sevenZipExe))
         {
             $errMsg = "$archiveFormat archive support requires 7-Zip (7z.exe), which was not found on PATH or in standard installation directories. Install 7-Zip or pass -SevenZipPath."
             Write-Error -Message $errMsg -Category ObjectNotFound
@@ -454,7 +468,14 @@
     # Verbose security reminder when -ExcludeSensitive is not active
     if (-not $ExcludeSensitive -and -not $isListOnly)
     {
-        $destLabel = if ($isStdoutMode) { 'stdout' } else { "'$resolvedOutputPath'" }
+        $destLabel = if ($isStdoutMode)
+        {
+            'stdout'
+        }
+        else
+        {
+            "'$resolvedOutputPath'"
+        }
         Write-Verbose "Note: Archive contents (including any configuration or .env files) will be consolidated into $destLabel. Use -ExcludeSensitive to filter common credential files."
     }
 
@@ -488,7 +509,7 @@
             }
             catch
             {
-                $errMsg = "Unable to create temporary output file in '$outputDirectory': $($_.Exception.Message)"
+                $errMsg = "Unable to create temporary output file in '$outputDirectory': $( $_.Exception.Message )"
                 Write-Error -Message $errMsg -Category WriteError
                 throw
             }
@@ -532,7 +553,10 @@
         {
             if ($null -ne $listRes)
             {
-                foreach ($item in $listRes) { $discoveredEntries.Add($item) }
+                foreach ($item in $listRes)
+                {
+                    $discoveredEntries.Add($item)
+                }
             }
         }
         else
@@ -547,8 +571,8 @@
                     $relPath = $f.FullName.Substring($normalizedExtractRoot.Length).Replace('\', '/')
                     $discoveredEntries.Add([PSCustomObject]@{
                         RelativePath = $relPath
-                        FileInfo     = $f
-                        IsReparse    = $true
+                        FileInfo = $f
+                        IsReparse = $true
                     })
                     continue
                 }
@@ -562,8 +586,8 @@
                 $relPath = $fullFile.Substring($normalizedExtractRoot.Length).Replace('\', '/')
                 $discoveredEntries.Add([PSCustomObject]@{
                     RelativePath = $relPath
-                    FileInfo     = $f
-                    IsReparse    = $false
+                    FileInfo = $f
+                    IsReparse = $false
                 })
             }
         }
@@ -580,13 +604,27 @@
             if ($item.IsReparse)
             {
                 $inventoryList.Add(@{
-                    RelativePath    = $item.RelativePath
-                    FullName        = if ($isListOnly) { '' } else { $item.FileInfo.FullName }
-                    SizeBytes       = 0L
-                    Status          = 'Skipped'
-                    Encoding        = '-'
-                    Reason          = 'Skipped symbolic link / reparse point for safety'
-                    LastWriteUtc    = if ($isListOnly) { $null } else { $item.FileInfo.LastWriteTimeUtc }
+                    RelativePath = $item.RelativePath
+                    FullName = if ($isListOnly)
+                    {
+                        ''
+                    }
+                    else
+                    {
+                        $item.FileInfo.FullName
+                    }
+                    SizeBytes = 0L
+                    Status = 'Skipped'
+                    Encoding = '-'
+                    Reason = 'Skipped symbolic link / reparse point for safety'
+                    LastWriteUtc = if ($isListOnly)
+                    {
+                        $null
+                    }
+                    else
+                    {
+                        $item.FileInfo.LastWriteTimeUtc
+                    }
                     EstimatedTokens = $null
                 })
                 continue
@@ -635,13 +673,20 @@
                 }
 
                 $inventoryList.Add(@{
-                    RelativePath    = $item.RelativePath
-                    FullName        = ''
-                    SizeBytes       = $item.SizeBytes
-                    Status          = $status
-                    Encoding        = if ($status -eq 'Text') { 'Unverified' } else { '-' }
-                    Reason          = $reason
-                    LastWriteUtc    = $null
+                    RelativePath = $item.RelativePath
+                    FullName = ''
+                    SizeBytes = $item.SizeBytes
+                    Status = $status
+                    Encoding = if ($status -eq 'Text')
+                    {
+                        'Unverified'
+                    }
+                    else
+                    {
+                        '-'
+                    }
+                    Reason = $reason
+                    LastWriteUtc = $null
                     EstimatedTokens = $sizeBasedTokens
                 })
             }
@@ -697,17 +742,24 @@
                     }
 
                     $jsonFilesList.Add(@{
-                        RelativePath    = $entry.RelativePath
-                        Encoding        = $entry.Encoding
-                        SizeBytes       = $entry.SizeBytes
+                        RelativePath = $entry.RelativePath
+                        Encoding = $entry.Encoding
+                        SizeBytes = $entry.SizeBytes
                         EstimatedTokens = $entry.EstimatedTokens
-                        Content         = $fullRead.Content
+                        Content = $fullRead.Content
                     })
                 }
             }
             else
             {
-                $sectionDDir = if ($shouldWriteToDisk) { $outputDirectory } else { [System.IO.Path]::GetTempPath() }
+                $sectionDDir = if ($shouldWriteToDisk)
+                {
+                    $outputDirectory
+                }
+                else
+                {
+                    [System.IO.Path]::GetTempPath()
+                }
                 $sectionDTempPath = Join-Path -Path $sectionDDir -ChildPath (".[ArchiveLens-secD-$runId].tmp")
                 $secDWriter = [System.IO.StreamWriter]::new($sectionDTempPath, $false, $utf8NoBom, 65536)
                 try
@@ -752,16 +804,16 @@
 
                         $metaLine = if ($isEstimateTokens)
                         {
-                            "Metadata: Size= $($entry.SizeBytes) bytes | Tokens= ~$($entry.EstimatedTokens) | Encoding= $($entry.Encoding)"
+                            "Metadata: Size= $( $entry.SizeBytes ) bytes | Tokens= ~$( $entry.EstimatedTokens ) | Encoding= $( $entry.Encoding )"
                         }
                         else
                         {
-                            "Metadata: Size= $($entry.SizeBytes) bytes | Encoding= $($entry.Encoding)"
+                            "Metadata: Size= $( $entry.SizeBytes ) bytes | Encoding= $( $entry.Encoding )"
                         }
 
                         $fileHeaderBlock =
                         "--------------------------------------------------------------------------------`n" +
-                                "BEGIN FILE: $($entry.RelativePath)`n" +
+                                "BEGIN FILE: $( $entry.RelativePath )`n" +
                                 "$metaLine`n" +
                                 "--------------------------------------------------------------------------------`n"
                         $secDWriter.Write($fileHeaderBlock)
@@ -780,7 +832,7 @@
 
                         $fileFooterBlock =
                         "--------------------------------------------------------------------------------`n" +
-                                "END FILE: $($entry.RelativePath)`n" +
+                                "END FILE: $( $entry.RelativePath )`n" +
                                 "--------------------------------------------------------------------------------`n`n"
                         $secDWriter.Write($fileFooterBlock)
 
@@ -921,7 +973,14 @@
             }
         }
 
-        $estimatedTotalTokens = if ($isEstimateTokens) { [long]$estimatedTotalTokensValue } else { $null }
+        $estimatedTotalTokens = if ($isEstimateTokens)
+        {
+            [long]$estimatedTotalTokensValue
+        }
+        else
+        {
+            $null
+        }
 
         # Remove temporary Section D file before atomic finalization
         if ($null -ne $sectionDTempPath -and (Test-Path -LiteralPath $sectionDTempPath))
@@ -946,7 +1005,7 @@
             }
             catch
             {
-                $errMsg = "Report generation succeeded in staging file '$stagingReportPath', but moving it to '$resolvedOutputPath' failed: $($_.Exception.Message). The staging file has been preserved."
+                $errMsg = "Report generation succeeded in staging file '$stagingReportPath', but moving it to '$resolvedOutputPath' failed: $( $_.Exception.Message ). The staging file has been preserved."
                 Write-Error -Message $errMsg -Category WriteError
                 # Prevent finally block from deleting preserved staging file on finalization error
                 $stagingReportPath = $null
@@ -959,13 +1018,27 @@
 
         if ($isStdoutMode)
         {
-            $fmtLabel = if ($isJsonMode) { 'JSON' } else { 'Text' }
+            $fmtLabel = if ($isJsonMode)
+            {
+                'JSON'
+            }
+            else
+            {
+                'Text'
+            }
             Write-Verbose "$fmtLabel report emitted to stdout (ExitCode:$exitCode)."
             Write-Output $stdoutOutput
             return
         }
 
-        $finalOutputPath = if ($shouldWriteToDisk) { $resolvedOutputPath } else { $null }
+        $finalOutputPath = if ($shouldWriteToDisk)
+        {
+            $resolvedOutputPath
+        }
+        else
+        {
+            $null
+        }
         if ($null -ne $finalOutputPath)
         {
             Write-Verbose "Report successfully finalized at '$finalOutputPath' (ExitCode:$exitCode)."
@@ -978,25 +1051,39 @@
         if ($PassThru)
         {
             [PSCustomObject]@{
-                ProductName            = 'ArchiveLens'
-                Version                = $script:ModuleVersion
-                ArchivePath            = $resolvedArchivePath
-                ArchiveFormat          = $archiveFormat
-                OutputFormat           = if ($isJsonMode) { 'JSON' } else { 'Text' }
-                OutputPath             = $finalOutputPath
-                DiscoveredCount        = $totalDiscovered
-                IncludedCount          = $textCount
-                SkippedCount           = $skippedCount
-                ExcludedCount          = $excludedCount
-                FailedCount            = $failedCount
-                TotalBytes             = $totalBytesScanned
-                TokenizerModel         = if ($isEstimateTokens) { $TokenizerModel } else { $null }
+                ProductName = 'ArchiveLens'
+                Version = $script:ModuleVersion
+                ArchivePath = $resolvedArchivePath
+                ArchiveFormat = $archiveFormat
+                OutputFormat = if ($isJsonMode)
+                {
+                    'JSON'
+                }
+                else
+                {
+                    'Text'
+                }
+                OutputPath = $finalOutputPath
+                DiscoveredCount = $totalDiscovered
+                IncludedCount = $textCount
+                SkippedCount = $skippedCount
+                ExcludedCount = $excludedCount
+                FailedCount = $failedCount
+                TotalBytes = $totalBytesScanned
+                TokenizerModel = if ($isEstimateTokens)
+                {
+                    $TokenizerModel
+                }
+                else
+                {
+                    $null
+                }
                 EstimatedContentTokens = $estimatedContentTokens
-                EstimatedTotalTokens   = $estimatedTotalTokens
-                Status                 = $overallStatus
-                ExitCode               = $exitCode
-                StartTimeUtc           = $startTimeUtc
-                EndTimeUtc             = $completionTimeUtc
+                EstimatedTotalTokens = $estimatedTotalTokens
+                Status = $overallStatus
+                ExitCode = $exitCode
+                StartTimeUtc = $startTimeUtc
+                EndTimeUtc = $completionTimeUtc
             }
         }
     }
@@ -1013,7 +1100,7 @@
                 }
                 catch
                 {
-                    Write-Warning "Failed to clean up temporary staging file '$tmpFile': $($_.Exception.Message)"
+                    Write-Warning "Failed to clean up temporary staging file '$tmpFile': $( $_.Exception.Message )"
                 }
             }
         }
@@ -1027,7 +1114,7 @@
             }
             catch
             {
-                Write-Warning "Failed to clean up temporary extraction directory '$tempExtractDir': $($_.Exception.Message)"
+                Write-Warning "Failed to clean up temporary extraction directory '$tempExtractDir': $( $_.Exception.Message )"
             }
         }
     }

@@ -29,7 +29,7 @@
         catch
         {
             throw [System.IO.InvalidDataException]::new(
-                    "Failed to open ZIP archive '$ArchivePath'. The file may be corrupt, encrypted, or not a valid ZIP archive. Details: $($_.Exception.Message)",
+                    "Failed to open ZIP archive '$ArchivePath'. The file may be corrupt, encrypted, or not a valid ZIP archive. Details: $( $_.Exception.Message )",
                     $_.Exception
             )
         }
@@ -37,7 +37,7 @@
         if ($zip.Entries.Count -gt $MaxEntryCount)
         {
             throw [System.InvalidOperationException]::new(
-                    "Archive entry count ($($zip.Entries.Count)) exceeds the configured safety limit of $MaxEntryCount entries (-MaxEntryCount)."
+                    "Archive entry count ($( $zip.Entries.Count )) exceeds the configured safety limit of $MaxEntryCount entries (-MaxEntryCount)."
             )
         }
 
@@ -60,7 +60,7 @@
             {
                 if (-not $ListOnly)
                 {
-                    $dirTarget = [System.IO.Path]::GetFullPath([System.IO.Path]::Combine($normalizedRoot, $entryName.Replace('/', [System.IO.Path]::DirectorySeparatorChar)))
+                    $dirTarget = [System.IO.Path]::GetFullPath([System.IO.Path]::Combine($normalizedRoot,$entryName.Replace('/', [System.IO.Path]::DirectorySeparatorChar)))
                     if (-not (Test-Path -LiteralPath $dirTarget -PathType Container))
                     {
                         [void][System.IO.Directory]::CreateDirectory($dirTarget)
@@ -84,7 +84,7 @@
                 continue
             }
 
-            $targetFilePath = [System.IO.Path]::GetFullPath([System.IO.Path]::Combine($normalizedRoot, $entryName.Replace('/', [System.IO.Path]::DirectorySeparatorChar)))
+            $targetFilePath = [System.IO.Path]::GetFullPath([System.IO.Path]::Combine($normalizedRoot,$entryName.Replace('/', [System.IO.Path]::DirectorySeparatorChar)))
             $targetParent = [System.IO.Path]::GetDirectoryName($targetFilePath)
             if (-not (Test-Path -LiteralPath $targetParent -PathType Container))
             {
@@ -120,7 +120,7 @@
             catch
             {
                 throw [System.IO.InvalidDataException]::new(
-                        "Failed to extract entry '$entryName' from ZIP archive. The archive may be password-protected or corrupt. Details: $($_.Exception.Message)",
+                        "Failed to extract entry '$entryName' from ZIP archive. The archive may be password-protected or corrupt. Details: $( $_.Exception.Message )",
                         $_.Exception
                 )
             }
@@ -137,7 +137,10 @@
             }
         }
 
-        if ($ListOnly) { return $discoveredEntries }
+        if ($ListOnly)
+        {
+            return $discoveredEntries
+        }
     }
     finally
     {

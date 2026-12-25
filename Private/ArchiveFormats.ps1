@@ -62,7 +62,14 @@
         }
         '.gz' {
             return @{
-                Format = if ($isCompoundTar) { 'TAR.GZ' } else { 'GZ' }
+                Format = if ($isCompoundTar)
+                {
+                    'TAR.GZ'
+                }
+                else
+                {
+                    'GZ'
+                }
                 Extension = '.gz'
                 RequiresSevenZip = $true
                 IsStreamFormat = $true
@@ -80,7 +87,14 @@
         }
         '.bz2' {
             return @{
-                Format = if ($isCompoundTar) { 'TAR.BZ2' } else { 'BZ2' }
+                Format = if ($isCompoundTar)
+                {
+                    'TAR.BZ2'
+                }
+                else
+                {
+                    'BZ2'
+                }
                 Extension = '.bz2'
                 RequiresSevenZip = $true
                 IsStreamFormat = $true
@@ -89,7 +103,14 @@
         }
         '.xz' {
             return @{
-                Format = if ($isCompoundTar) { 'TAR.XZ' } else { 'XZ' }
+                Format = if ($isCompoundTar)
+                {
+                    'TAR.XZ'
+                }
+                else
+                {
+                    'XZ'
+                }
                 Extension = '.xz'
                 RequiresSevenZip = $true
                 IsStreamFormat = $true
@@ -98,7 +119,14 @@
         }
         '.zst' {
             return @{
-                Format = if ($isCompoundTar) { 'TAR.ZST' } else { 'ZST' }
+                Format = if ($isCompoundTar)
+                {
+                    'TAR.ZST'
+                }
+                else
+                {
+                    'ZST'
+                }
                 Extension = '.zst'
                 RequiresSevenZip = $true
                 IsStreamFormat = $true

@@ -68,7 +68,7 @@
                     )
                 }
 
-                $entryRelPath = if ([string]::IsNullOrWhiteSpace($currentEntry.Path))
+                $entryRelPath = if ( [string]::IsNullOrWhiteSpace($currentEntry.Path))
                 {
                     [System.IO.Path]::GetFileNameWithoutExtension($ArchivePath)
                 }
@@ -79,8 +79,8 @@
 
                 $discoveredEntries.Add([PSCustomObject]@{
                     RelativePath = $entryRelPath
-                    SizeBytes    = $sizeVal
-                    IsReparse    = $false
+                    SizeBytes = $sizeVal
+                    IsReparse = $false
                 })
             }
 
@@ -101,7 +101,7 @@
             continue
         }
 
-        if ([string]::IsNullOrWhiteSpace($line))
+        if ( [string]::IsNullOrWhiteSpace($line))
         {
             . $flushCurrentEntry
             continue
@@ -134,9 +134,9 @@
             }
 
             $currentEntry = @{
-                Path  = $entryPath
+                Path = $entryPath
                 IsDir = $isRootDot
-                Size  = $null
+                Size = $null
             }
         }
         elseif ($null -ne $currentEntry)
@@ -148,7 +148,7 @@
             elseif ($line -match '^Encrypted\s*=\s*\+$')
             {
                 throw [System.InvalidOperationException]::new(
-                        "$FormatLabel archive entry '$($currentEntry.Path)' is encrypted. Encrypted $FormatLabel archives are not supported."
+                        "$FormatLabel archive entry '$( $currentEntry.Path )' is encrypted. Encrypted $FormatLabel archives are not supported."
                 )
             }
             elseif ($line -match '^Attributes\s*=\s*(.+)$')
@@ -158,7 +158,7 @@
                 if ($attr -match 'l|L')
                 {
                     throw [System.Security.SecurityException]::new(
-                            "Security violation: $FormatLabel archive entry '$($currentEntry.Path)' is a symbolic link or reparse point."
+                            "Security violation: $FormatLabel archive entry '$( $currentEntry.Path )' is a symbolic link or reparse point."
                     )
                 }
                 # Detect directory entries in formats (such as .7z) that omit 'Folder = +'
@@ -173,7 +173,7 @@
                 if ($mode -cmatch '^l')
                 {
                     throw [System.Security.SecurityException]::new(
-                            "Security violation: $FormatLabel archive entry '$($currentEntry.Path)' is a symbolic link (Mode: $mode)."
+                            "Security violation: $FormatLabel archive entry '$( $currentEntry.Path )' is a symbolic link (Mode: $mode)."
                     )
                 }
                 if ($mode -cmatch '^d')
@@ -187,7 +187,7 @@
                 if (-not [string]::IsNullOrWhiteSpace($symTarget))
                 {
                     throw [System.Security.SecurityException]::new(
-                            "Security violation: $FormatLabel archive entry '$($currentEntry.Path)' is a symbolic link targeting '$symTarget'."
+                            "Security violation: $FormatLabel archive entry '$( $currentEntry.Path )' is a symbolic link targeting '$symTarget'."
                     )
                 }
             }
@@ -200,7 +200,10 @@
 
     . $flushCurrentEntry
 
-    if ($ListOnly) { return $discoveredEntries }
+    if ($ListOnly)
+    {
+        return $discoveredEntries
+    }
 
     # Step 2: Extract safely into the destination directory
     $outArg = "-o$DestinationDirectory"
@@ -227,7 +230,7 @@
     if ($extractedFiles.Count -gt $MaxEntryCount)
     {
         throw [System.InvalidOperationException]::new(
-                "$FormatLabel archive extracted file count ($($extractedFiles.Count)) exceeds the configured safety limit of $MaxEntryCount entries (-MaxEntryCount)."
+                "$FormatLabel archive extracted file count ($( $extractedFiles.Count )) exceeds the configured safety limit of $MaxEntryCount entries (-MaxEntryCount)."
         )
     }
 
@@ -278,7 +281,7 @@ function Expand-SevenZipArchiveSafely
 
     $formatLabel = $FormatInfo.Format
     $sevenZipExe = Find-SevenZipExecutable -ExplicitPath $SevenZipPath
-    if ([string]::IsNullOrWhiteSpace($sevenZipExe))
+    if ( [string]::IsNullOrWhiteSpace($sevenZipExe))
     {
         throw [System.InvalidOperationException]::new(
                 "$formatLabel archive extraction requires 7-Zip (7z.exe), which was not found on PATH or in standard installation directories. Install 7-Zip from https://www.7-zip.org/ or provide its path via -SevenZipPath."
@@ -296,7 +299,10 @@ function Expand-SevenZipArchiveSafely
             -MaxEntryCount $MaxEntryCount `
             -MaxTotalBytes $MaxTotalBytes `
             -ListOnly:$ListOnly
-        if ($ListOnly) { return $res }
+        if ($ListOnly)
+        {
+            return $res
+        }
         return
     }
 
@@ -328,7 +334,7 @@ function Expand-SevenZipArchiveSafely
 
             if ($isInnerTar)
             {
-                Write-Verbose "Detected inner TAR container '$($innerFile.Name)' inside $formatLabel stream; performing second-stage TAR extraction..."
+                Write-Verbose "Detected inner TAR container '$( $innerFile.Name )' inside $formatLabel stream; performing second-stage TAR extraction..."
                 $res = Invoke-SevenZipSinglePass `
                     -ArchivePath $innerFile.FullName `
                     -DestinationDirectory $DestinationDirectory `
@@ -337,7 +343,10 @@ function Expand-SevenZipArchiveSafely
                     -MaxEntryCount $MaxEntryCount `
                     -MaxTotalBytes $MaxTotalBytes `
                     -ListOnly:$ListOnly
-                if ($ListOnly) { return $res }
+                if ($ListOnly)
+                {
+                    return $res
+                }
                 return
             }
         }
