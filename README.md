@@ -55,8 +55,8 @@ JSON) that immediately shows:
 - **Shells:** Windows PowerShell 5.1, PowerShell 7+, and Windows Command Prompt (`cmd.exe`)
 - **Dependencies:**
     - `.zip` archives: Zero external dependencies (uses built-in `.NET` `System.IO.Compression`).
-    - `.rar`, `.7z`, `.tar`, `.gz`, `.tgz`, `.bz2`, `.xz`, `.zst` archives: Requires **[7-Zip](https://www.7-zip.org/)**
-      (`7z.exe`, v21.07+ recommended for `.zst` support) installed in a standard directory (`C:\Program Files\7-Zip`),
+  - `.rar`, `.7z`, `.tar`, `.gz`, `.tgz`, `.bz2`, `.xz`, `.zst` archives: Requires **[7-Zip](https://www.7-zip.org/)**
+    (`7z.exe`, v24.07+ recommended for native `.zst` support) installed in a standard directory (`C:\Program Files\7-Zip`),
       registered in the Windows Registry, on your `PATH`, or supplied via `-SevenZipPath`.
 
 ---
@@ -68,18 +68,18 @@ ArchiveLens installs per-user with **side-by-side semantic versioning** and **do
 Clone or download this repository and open **PowerShell** in the project folder:
 
 ```powershell
-# Default install: installs 0.5.0 into Modules\ArchiveLens\0.5.0\ alongside any other versions
+# Default install: installs 0.5.1 into Modules\ArchiveLens\0.5.1\ alongside any other versions
 .\Install.ps1 -AddToPath
 
-# Install 0.5.0 and remove any older version folders (< 0.5.0)
+# Install 0.5.1 and remove any older version folders (< 0.5.1)
 .\Install.ps1 -RemoveOlderVersions -AddToPath
 
-# Clean install: install 0.5.0 and delete all other version folders
+# Clean install: install 0.5.1 and delete all other version folders
 .\Install.ps1 -CleanInstall -AddToPath
 ```
 
 This script:
-1. Copies the `ArchiveLens` module to versioned subdirectories under your user PowerShell module directories for both **PowerShell 7** (`Documents\PowerShell\Modules\ArchiveLens\0.5.0`) and **Windows PowerShell 5.1** (`Documents\WindowsPowerShell\Modules\ArchiveLens\0.5.0`).
+1. Copies the `ArchiveLens` module to versioned subdirectories under your user PowerShell module directories for both **PowerShell 7** (`Documents\PowerShell\Modules\ArchiveLens\0.5.1`) and **Windows PowerShell 5.1** (`Documents\WindowsPowerShell\Modules\ArchiveLens\0.5.1`).
 2. Installs the command-line wrapper (`ArchiveToText.cmd` and runtime scripts) to `%LOCALAPPDATA%\Programs\ArchiveLens\bin`.
 3. Adds `%LOCALAPPDATA%\Programs\ArchiveLens\bin` to your user `PATH` (when `-AddToPath` is specified).
 
@@ -87,7 +87,7 @@ This script:
 
 Once installed, you do **not** need to keep the downloaded release folder to uninstall or manage versions. You can run the built-in `Uninstall-ArchiveLens` cmdlet from any PowerShell window (or use `.\Install.ps1 -Uninstall` from the repository folder).
 
-All version parameters accept strings with or without a leading `v`/`V` prefix (e.g., `0.4.0` or `v0.4.0`):
+All version parameters accept strings with or without a leading `v`/`V` prefix (e.g., `0.5.0` or `v0.5.0`):
 
 ```powershell
 # Default uninstall: removes all installed versions, the CLI wrapper, and the User PATH entry
@@ -96,11 +96,11 @@ Uninstall-ArchiveLens
 # Remove only a specific version
 Uninstall-ArchiveLens -TargetVersion v0.1.0
 
-# Remove versions strictly older than 0.5.0
-Uninstall-ArchiveLens -RemoveOlderThan 0.5.0
+# Remove versions strictly older than 0.5.1
+Uninstall-ArchiveLens -RemoveOlderThan 0.5.1
 
-# Remove versions older than or equal to 0.4.0
-Uninstall-ArchiveLens -RemoveOlderThanOrEqualTo v0.4.0
+# Remove versions older than or equal to 0.5.0
+Uninstall-ArchiveLens -RemoveOlderThanOrEqualTo v0.5.0
 ```
 
 *(Note: All flags above are also supported on `.\Install.ps1 -Uninstall`.)*
@@ -210,7 +210,7 @@ When `-AsJson` is specified or `-OutputPath` ends with `.json`, ArchiveLens emit
 {
   "schemaVersion": "1.0.0",
   "product": "ArchiveLens",
-  "version": "0.5.0",
+  "version": "0.5.1",
   "archivePath": "C:\\path\\archive.zip",
   "archiveFormat": "ZIP",
   "startTimeUtc": "2026-12-24T09:00:00.000Z",

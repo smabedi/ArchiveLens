@@ -92,6 +92,62 @@ BeforeAll {
             [System.IO.File]::WriteAllBytes($fullPath, $item.Bytes)
         }
     }
+
+    function New-TestTarWithSymlink
+    {
+        param(
+            [Parameter(Mandatory = $true)]
+            [string]$TarPath,
+
+            [Parameter()]
+            [string]$EntryName = 'evil_link',
+
+            [Parameter()]
+            [string]$LinkTarget = '../secret.txt'
+        )
+
+        $header = New-Object byte[] 512
+        $ascii = [System.Text.Encoding]::ASCII
+
+        $nameBytes = $ascii.GetBytes($EntryName)
+        [Array]::Copy($nameBytes, 0, $header, 0, $nameBytes.Length)
+
+        $modeBytes = $ascii.GetBytes('0000777')
+        [Array]::Copy($modeBytes, 0, $header, 100, $modeBytes.Length)
+
+        $zeroOctal7 = $ascii.GetBytes('0000000')
+        [Array]::Copy($zeroOctal7, 0, $header, 108, $zeroOctal7.Length)
+        [Array]::Copy($zeroOctal7, 0, $header, 116, $zeroOctal7.Length)
+
+        $zeroOctal11 = $ascii.GetBytes('00000000000')
+        [Array]::Copy($zeroOctal11, 0, $header, 124, $zeroOctal11.Length)
+        [Array]::Copy($zeroOctal11, 0, $header, 136, $zeroOctal11.Length)
+
+        # Checksum placeholder (8 ASCII spaces at offset 148..155)
+        for ($i = 148; $i -lt 156; $i++) { $header[$i] = 0x20 }
+
+        # Typeflag '2' (POSIX symbolic link)
+        $header[156] = [byte][char]'2'
+
+        $targetBytes = $ascii.GetBytes($LinkTarget)
+        [Array]::Copy($targetBytes, 0, $header, 157, $targetBytes.Length)
+
+        # POSIX ustar magic ('ustar\0') and version ('00')
+        $ustarBytes = [byte[]]@(0x75, 0x73, 0x74, 0x61, 0x72, 0x00, 0x30, 0x30)
+        [Array]::Copy($ustarBytes, 0, $header, 257, $ustarBytes.Length)
+
+        $sum = 0
+        for ($i = 0; $i -lt 512; $i++) { $sum += [int]$header[$i] }
+        $chkBytes = $ascii.GetBytes(([Convert]::ToString($sum, 8)).PadLeft(6, '0'))
+        [Array]::Copy($chkBytes, 0, $header, 148, 6)
+        $header[154] = 0x00
+        $header[155] = 0x20
+
+        # 512-byte header followed by two 512-byte zero EOF blocks
+        $tarBytes = New-Object byte[] 1536
+        [Array]::Copy($header, 0, $tarBytes, 0, 512)
+        [System.IO.File]::WriteAllBytes($TarPath, $tarBytes)
+    }
 }
 
 Describe 'ArchiveLens Core Functionality' {
@@ -104,6 +160,34 @@ Describe 'ArchiveLens Core Functionality' {
         if (Test-Path -LiteralPath $script:WorkDir)
         {
             Remove-Item -LiteralPath $script:WorkDir -Recurse -Force -ErrorAction SilentlyContinue
+        }
+    }
+
+    Context 'Module Structure and Export Isolation' {
+        It 'Exports only the three public commands and ArchiveToText alias without leaking Private helpers' {
+            $mod = Get-Module -Name 'ArchiveLens'
+            $mod | Should -Not -BeNullOrEmpty
+            $mod.Version.ToString() | Should -Be $script:CurrentVer
+
+            $exportedFunctions = @($mod.ExportedFunctions.Keys | Sort-Object)
+            $exportedFunctions | Should -Be @('Convert-ArchiveToText', 'Find-SevenZipExecutable', 'Uninstall-ArchiveLens')
+
+            $exportedAliases = @($mod.ExportedAliases.Keys | Sort-Object)
+            $exportedAliases | Should -Be @('ArchiveToText')
+
+            $privateHelpers = @(
+                'Resolve-NormalizedFullPath',
+                'Get-ArchiveFormatInfo',
+                'Expand-ZipArchiveSafely',
+                'Invoke-SevenZipSinglePass',
+                'Read-AndClassifyFile',
+                'ConvertTo-ArchiveLensJsonReport',
+                'Copy-ArchiveLensPackageToDirectory'
+            )
+            foreach ($helperName in $privateHelpers)
+            {
+                (Get-Command -Name $helperName -ErrorAction SilentlyContinue) | Should -BeNullOrEmpty
+            }
         }
     }
 
@@ -482,6 +566,37 @@ Describe 'ArchiveLens Core Functionality' {
             $res.OutputPath | Should -Be $expectedOut
             $res.IncludedCount | Should -Be 1
             [System.IO.File]::ReadAllText($expectedOut, $utf8) | Should -Match 'Zstandard archive content'
+        }
+
+        It 'Does not miscount subdirectories as empty text files during fast -ListOnly on .7z archives' -Skip:$Skip7z {
+            $srcDir = Join-Path $script:WorkDir 'src_7z_dirs'
+            $archivePath = Join-Path $script:WorkDir 'NestedDirs.7z'
+            $utf8 = [System.Text.UTF8Encoding]::new($false)
+
+            New-TestSourceTree -RootDir $srcDir -Entries @(
+                @{ Path = 'src/sub/App.java'; Bytes = $utf8.GetBytes("public class App {}`n") },
+                @{ Path = 'README.md'; Bytes = $utf8.GetBytes("# Nested 7z`n") }
+            )
+
+            & $script:SevenZipExe a -t7z -bd -y -- $archivePath "$srcDir\*" | Out-Null
+            $LASTEXITCODE | Should -Be 0
+
+            $res = Convert-ArchiveToText -ArchivePath $archivePath -ListOnly -PassThru
+            $res.ExitCode | Should -Be 0
+            $res.DiscoveredCount | Should -Be 2
+            $res.IncludedCount | Should -Be 2
+            $res.SkippedCount | Should -Be 0
+        }
+
+        It 'Rejects POSIX TAR archives containing symbolic links during pre-inspection' -Skip:$Skip7z {
+            $tarPath = Join-Path $script:WorkDir 'SymlinkAttack.tar'
+            $outPath = Join-Path $script:WorkDir 'SymlinkAttack.txt'
+            New-TestTarWithSymlink -TarPath $tarPath -EntryName 'evil_link' -LinkTarget '../secret.txt'
+
+            { Convert-ArchiveToText -ArchivePath $tarPath -OutputPath $outPath -ErrorAction Stop } | Should -Throw '*Security violation*symbolic link*'
+            (Test-Path -LiteralPath $outPath) | Should -BeFalse
+
+            { Convert-ArchiveToText -ArchivePath $tarPath -ListOnly -ErrorAction Stop } | Should -Throw '*Security violation*symbolic link*'
         }
     }
 
@@ -1248,7 +1363,11 @@ Describe 'ArchiveLens Core Functionality' {
             {
                 param(
                     [Parameter(Mandatory = $true)]
-                    [string]$VersionString
+                    [string]$VersionString,
+
+                    [Parameter()]
+                    [ValidateSet('Flat', 'Modular')]
+                    [string]$Layout = 'Flat'
                 )
                 foreach ($root in $script:MockModuleRoots)
                 {
@@ -1259,6 +1378,13 @@ Describe 'ArchiveLens Core Functionality' {
                     foreach ($f in @('ArchiveLens.psm1', 'ArchiveToText.ps1', 'ArchiveToText.cmd', 'README.md', 'LICENSE.txt'))
                     {
                         Copy-Item -LiteralPath (Join-Path $script:RepoRoot $f) -Destination (Join-Path $verDir $f) -Force
+                    }
+                    if ($Layout -eq 'Modular')
+                    {
+                        foreach ($dirName in @('Public', 'Private'))
+                        {
+                            Copy-Item -LiteralPath (Join-Path $script:RepoRoot $dirName) -Destination (Join-Path $verDir $dirName) -Recurse -Force
+                        }
                     }
                 }
             }
@@ -1416,6 +1542,88 @@ Describe 'ArchiveLens Core Functionality' {
                 (Test-Path -LiteralPath $root) | Should -BeFalse
             }
             (Test-Path -LiteralPath $script:MockCliRoot) | Should -BeFalse
+        }
+
+        It 'Copies Public and Private directories to both module roots and bin, and executes the installed CLI launcher cleanly' {
+            & $script:InstallScriptPath -ModuleRoots $script:MockModuleRoots -InstallRoot $script:MockCliRoot -SkipEnvironmentPath
+
+            foreach ($root in $script:MockModuleRoots)
+            {
+                $verDir = Join-Path -Path $root -ChildPath $script:CurrentVer
+                (Test-Path -LiteralPath (Join-Path $verDir 'Public\Convert-ArchiveToText.ps1')) | Should -BeTrue
+                (Test-Path -LiteralPath (Join-Path $verDir 'Private\FileClassification.ps1')) | Should -BeTrue
+            }
+
+            (Test-Path -LiteralPath (Join-Path $script:MockCliBin 'Public\Convert-ArchiveToText.ps1')) | Should -BeTrue
+            (Test-Path -LiteralPath (Join-Path $script:MockCliBin 'Private\FileClassification.ps1')) | Should -BeTrue
+
+            $zipPath = Join-Path $script:WorkDir 'InstalledCliSmoke.zip'
+            $utf8 = [System.Text.UTF8Encoding]::new($false)
+            New-TestZipFromHashtables -ZipPath $zipPath -Entries @(
+                @{ Path = 'hello.txt'; Bytes = $utf8.GetBytes("from installed bin`n") }
+            )
+
+            $installedCli = Join-Path $script:MockCliBin 'ArchiveToText.ps1'
+            $pwshExe = (Get-Process -Id $PID).Path
+            $proc = Start-Process -FilePath $pwshExe -ArgumentList @('-NoLogo', '-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', "`"$installedCli`"", "`"$zipPath`"", '-AsJson') -Wait -NoNewWindow -PassThru
+            $proc.ExitCode | Should -Be 0
+
+            $outJson = Join-Path $script:WorkDir 'InstalledCliSmoke.json'
+            (Test-Path -LiteralPath $outJson) | Should -BeTrue
+            $parsed = [System.IO.File]::ReadAllText($outJson, $utf8) | ConvertFrom-Json
+            $parsed.version | Should -Be $script:CurrentVer
+            $parsed.files[0].content | Should -BeExactly "from installed bin`n"
+        }
+
+        It 'Synchronizes bin cleanly when downgrading to a legacy flat version and when syncing to a modular version via Install.ps1 -Uninstall' {
+            # 1. Install modular current version alongside a legacy flat 0.4.0
+            & $script:InstallScriptPath -ModuleRoots $script:MockModuleRoots -InstallRoot $script:MockCliRoot -SkipEnvironmentPath
+            New-MockInstalledVersion -VersionString '0.4.0' -Layout 'Flat'
+
+            (Test-Path -LiteralPath (Join-Path $script:MockCliBin 'Public')) | Should -BeTrue
+            (Test-Path -LiteralPath (Join-Path $script:MockCliBin 'Private')) | Should -BeTrue
+
+            # 2. Remove current modular version -> bin must downgrade to flat 0.4.0 with no stale Public/Private folders
+            & $script:InstallScriptPath -Uninstall -TargetVersion $script:CurrentVer -ModuleRoots $script:MockModuleRoots -InstallRoot $script:MockCliRoot -SkipEnvironmentPath
+
+            $cliManifest = Import-PowerShellDataFile -Path (Join-Path $script:MockCliBin 'ArchiveLens.psd1')
+            $cliManifest['ModuleVersion'] | Should -Be '0.4.0'
+            (Test-Path -LiteralPath (Join-Path $script:MockCliBin 'Public')) | Should -BeFalse
+            (Test-Path -LiteralPath (Join-Path $script:MockCliBin 'Private')) | Should -BeFalse
+
+            # 3. Add a modular 1.0.0 and flat 2.0.0, then remove 2.0.0 -> bin must sync to modular 1.0.0 with Public and Private restored
+            New-MockInstalledVersion -VersionString '1.0.0' -Layout 'Modular'
+            New-MockInstalledVersion -VersionString '2.0.0' -Layout 'Flat'
+            & $script:InstallScriptPath -Uninstall -TargetVersion '2.0.0' -ModuleRoots $script:MockModuleRoots -InstallRoot $script:MockCliRoot -SkipEnvironmentPath
+
+            $cliManifestAfter = Import-PowerShellDataFile -Path (Join-Path $script:MockCliBin 'ArchiveLens.psd1')
+            $cliManifestAfter['ModuleVersion'] | Should -Be '1.0.0'
+            (Test-Path -LiteralPath (Join-Path $script:MockCliBin 'Public\Convert-ArchiveToText.ps1')) | Should -BeTrue
+            (Test-Path -LiteralPath (Join-Path $script:MockCliBin 'Private\LifecycleHelpers.ps1')) | Should -BeTrue
+        }
+
+        It 'Synchronizes bin cleanly across mixed flat and modular versions via Uninstall-ArchiveLens' {
+            # 1. Install modular current version alongside legacy flat 0.5.0
+            & $script:InstallScriptPath -ModuleRoots $script:MockModuleRoots -InstallRoot $script:MockCliRoot -SkipEnvironmentPath
+            New-MockInstalledVersion -VersionString '0.5.0' -Layout 'Flat'
+
+            # 2. Downgrade to legacy flat 0.5.0 via Uninstall-ArchiveLens -> stale Public/Private folders must be removed from bin
+            Uninstall-ArchiveLens -TargetVersion $script:CurrentVer -ModuleRoots $script:MockModuleRoots -InstallRoot $script:MockCliRoot -SkipEnvironmentPath -KeepLoadedSession -Confirm:$false
+
+            $cliManifest = Import-PowerShellDataFile -Path (Join-Path $script:MockCliBin 'ArchiveLens.psd1')
+            $cliManifest['ModuleVersion'] | Should -Be '0.5.0'
+            (Test-Path -LiteralPath (Join-Path $script:MockCliBin 'Public')) | Should -BeFalse
+            (Test-Path -LiteralPath (Join-Path $script:MockCliBin 'Private')) | Should -BeFalse
+
+            # 3. Add modular 0.9.0 and flat 1.0.0, then remove 1.0.0 -> bin must restore modular Public/Private from 0.9.0
+            New-MockInstalledVersion -VersionString '0.9.0' -Layout 'Modular'
+            New-MockInstalledVersion -VersionString '1.0.0' -Layout 'Flat'
+            Uninstall-ArchiveLens -TargetVersion '1.0.0' -ModuleRoots $script:MockModuleRoots -InstallRoot $script:MockCliRoot -SkipEnvironmentPath -KeepLoadedSession -Confirm:$false
+
+            $cliManifestAfter = Import-PowerShellDataFile -Path (Join-Path $script:MockCliBin 'ArchiveLens.psd1')
+            $cliManifestAfter['ModuleVersion'] | Should -Be '0.9.0'
+            (Test-Path -LiteralPath (Join-Path $script:MockCliBin 'Public\Convert-ArchiveToText.ps1')) | Should -BeTrue
+            (Test-Path -LiteralPath (Join-Path $script:MockCliBin 'Private\ReportWriters.ps1')) | Should -BeTrue
         }
     }
 }

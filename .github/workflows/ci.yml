@@ -110,9 +110,26 @@ jobs:
       - name: Package Release Files
         shell: pwsh
         run: |
-          New-Item -ItemType Directory -Path "ArchiveLens_Release"
-          Copy-Item -Path "ArchiveLens.psd1", "ArchiveLens.psm1", "ArchiveToText.ps1", "ArchiveToText.cmd", "Install.ps1", "README.md", "LICENSE.txt", "CHANGELOG.md" -Destination "ArchiveLens_Release"
-          Compress-Archive -Path "ArchiveLens_Release\*" -DestinationPath "ArchiveLens-${{ github.ref_name }}.zip"
+          $stageDir = "ArchiveLens_Release"
+          $zipPath = "ArchiveLens-${{ github.ref_name }}.zip"
+          New-Item -ItemType Directory -Path $stageDir -Force | Out-Null
+          Copy-Item -Path "ArchiveLens.psd1", "ArchiveLens.psm1", "ArchiveToText.ps1", "ArchiveToText.cmd", "Install.ps1", "README.md", "LICENSE.txt", "CHANGELOG.md" -Destination $stageDir
+          Copy-Item -Path "Public", "Private" -Destination $stageDir -Recurse
+          Compress-Archive -Path "$stageDir/*" -DestinationPath $zipPath -Force
+          
+          Add-Type -AssemblyName System.IO.Compression.FileSystem
+          $zip = [System.IO.Compression.ZipFile]::OpenRead((Resolve-Path -LiteralPath $zipPath).Path)
+          try {
+              $entryNames = @($zip.Entries | ForEach-Object { $_.FullName -replace '\\', '/' })
+              foreach ($expected in @('ArchiveLens.psd1', 'ArchiveLens.psm1', 'Public/Convert-ArchiveToText.ps1', 'Private/FileClassification.ps1')) {
+                  if ($entryNames -notcontains $expected) {
+                      throw "Release package verification failed: missing '$expected' in $zipPath."
+                  }
+              }
+          }
+          finally {
+              $zip.Dispose()
+          }
 
       - name: Create GitHub Release
         uses: softprops/action-gh-release@v2

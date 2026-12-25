@@ -1,4 +1,4 @@
-<#
+﻿<#
 .SYNOPSIS
 Command-line script wrapper for ArchiveLens (Convert-ArchiveToText).
 Used by the CMD launcher (ArchiveToText.cmd) and direct script execution.
