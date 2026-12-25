@@ -28,6 +28,7 @@ ArchiveLens/
 │   ├── ArchiveFormats.ps1
 │   ├── CredentialHelpers.ps1
 │   ├── FileClassification.ps1
+│   ├── GitHubClient.ps1
 │   ├── IgnoreEngine.ps1
 │   ├── LifecycleHelpers.ps1
 │   ├── PathHelpers.ps1

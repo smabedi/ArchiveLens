@@ -75,7 +75,11 @@
         [ref]$EstimatedTotalTokensRef,
 
         [Parameter()]
-        [bool]$IsEncrypted = $false
+        [bool]$IsEncrypted = $false,
+
+        [Parameter()]
+        [AllowNull()]
+        [hashtable]$GitHubSource = $null
     )
 
     $invariant = [System.Globalization.CultureInfo]::InvariantCulture
@@ -117,18 +121,31 @@
         $summaryNode['estimatedTotalTokens'] = 0L
     }
 
+    $schemaVersion = if ($null -ne $GitHubSource) { '1.3.0' } else { '1.2.0' }
+
     $payload = [ordered]@{
-        schemaVersion = '1.2.0'
+        schemaVersion = $schemaVersion
         product       = 'ArchiveLens'
         version       = $Version
         archivePath   = $ArchivePath
         archiveFormat = $ArchiveFormat
         isEncrypted   = $IsEncrypted
-        startTimeUtc  = $StartTimeUtc.ToString('yyyy-MM-ddTHH:mm:ss.fffZ', $invariant)
-        endTimeUtc    = $EndTimeUtc.ToString('yyyy-MM-ddTHH:mm:ss.fffZ', $invariant)
-        summary       = $summaryNode
-        inventory     = $inventoryNodes.ToArray()
     }
+
+    if ($null -ne $GitHubSource)
+    {
+        $payload['source'] = [ordered]@{
+            provider   = 'github'
+            repository = [string]$GitHubSource.Repository
+            url        = [string]$GitHubSource.NormalizedUrl
+            ref        = $GitHubSource.Ref
+        }
+    }
+
+    $payload['startTimeUtc'] = $StartTimeUtc.ToString('yyyy-MM-ddTHH:mm:ss.fffZ', $invariant)
+    $payload['endTimeUtc'] = $EndTimeUtc.ToString('yyyy-MM-ddTHH:mm:ss.fffZ', $invariant)
+    $payload['summary'] = $summaryNode
+    $payload['inventory'] = $inventoryNodes.ToArray()
 
     if (-not $OmitFiles)
     {
@@ -291,7 +308,11 @@ function Write-ArchiveLensTextReport
         [bool]$IsEncrypted = $false,
 
         [Parameter()]
-        [bool]$WasDecrypted = $false
+        [bool]$WasDecrypted = $false,
+
+        [Parameter()]
+        [AllowNull()]
+        [hashtable]$GitHubSource = $null
     )
 
     $invariant = [System.Globalization.CultureInfo]::InvariantCulture
@@ -311,7 +332,19 @@ function Write-ArchiveLensTextReport
         $secABCWriter.WriteLine("SECTION A: REPORT HEADER AND SUMMARY")
         $secABCWriter.WriteLine("--------------------------------------------------------------------------------")
         $secABCWriter.WriteLine("Product            : ArchiveLens v$Version")
-        $secABCWriter.WriteLine("Input Archive      : $ArchivePath")
+        if ($null -ne $GitHubSource)
+        {
+            $secABCWriter.WriteLine("Source Repository  : $($GitHubSource.Repository)")
+            $secABCWriter.WriteLine("Source URL         : $($GitHubSource.NormalizedUrl)")
+            if (-not [string]::IsNullOrWhiteSpace($GitHubSource.Ref))
+            {
+                $secABCWriter.WriteLine("Git Ref            : $($GitHubSource.Ref)")
+            }
+        }
+        else
+        {
+            $secABCWriter.WriteLine("Input Archive      : $ArchivePath")
+        }
         $secABCWriter.WriteLine("Archive Format     : $ArchiveFormat")
         if ($IsEncrypted)
         {

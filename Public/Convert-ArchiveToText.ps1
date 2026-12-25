@@ -2,19 +2,19 @@
 {
     <#
     .SYNOPSIS
-    Extracts a supported archive (.zip, .rar, .7z, .tar, .gz, .tgz, .bz2, .xz, .zst) safely and generates a self-contained UTF-8 text or structured JSON inspection report.
+    Extracts a local archive (.zip, .rar, .7z, .tar, .gz, .tgz, .bz2, .xz, .zst) or GitHub repository URL safely and generates a self-contained UTF-8 text or structured JSON inspection report.
 
     .DESCRIPTION
-    Convert-ArchiveToText (ArchiveLens) inspects archives (.zip, .rar, .7z, .tar, .gz, .tgz, .bz2, .xz, .zst, including compound .tar.gz, .tar.bz2, .tar.xz, and .tar.zst archives, as well as password-protected .zip, .rar, and .7z archives)
-    for LLM context preparation, automated CI/CD pipelines, code review, and archival auditing.
-    It safely extracts the archive to an isolated temporary directory, classifies all discovered files using BOM detection, binary signatures,
+    Convert-ArchiveToText (ArchiveLens) inspects local archives (.zip, .rar, .7z, .tar, .gz, .tgz, .bz2, .xz, .zst, including compound .tar.gz, .tar.bz2, .tar.xz, and .tar.zst archives, as well as password-protected .zip, .rar, and .7z archives)
+    and public or private GitHub repository URLs for LLM context preparation, automated CI/CD pipelines, code review, and archival auditing.
+    It safely downloads and/or extracts the source to an isolated temporary directory, applies optional .gitignore, .archivelensignore, and ordered -IgnoreFile rules, classifies all discovered files using BOM detection, binary signatures,
     strict UTF-8/UTF-16/UTF-32 decoding, and control-character heuristics, and writes a deterministic text or RFC 8259 JSON report to disk or stdout.
 
     .PARAMETER ArchivePath
-    Path to the input archive (.zip, .rar, .7z, .tar, .gz, .tgz, .bz2, .xz, or .zst). If omitted in an interactive session, the command prompts for the path.
+    Path to a local archive (.zip, .rar, .7z, .tar, .gz, .tgz, .bz2, .xz, or .zst) or a GitHub repository URL (e.g., https://github.com/owner/repo, https://github.com/owner/repo/tree/branch, or github.com/owner/repo). If omitted in an interactive session, the command prompts for the path or URL.
 
     .PARAMETER OutputPath
-    Path for the generated report. Defaults to the same directory and base name as ArchivePath with a .txt extension (or .json when -AsJson is specified), stripping compound .tar.* suffixes automatically.
+    Path for the generated report. For local archives, defaults to the same directory and base name as ArchivePath with a .txt extension (or .json when -AsJson is specified), stripping compound .tar.* suffixes automatically. For GitHub repository URLs, defaults to <owner>-<repo>.txt (or .json) in the current working directory.
     If OutputPath ends with .json, JSON serialization mode is automatically enabled. Passing '-' (or explicit $null when -AsJson is specified) is supported as a compatibility alias for -Stdout.
 
     .PARAMETER AsJson
@@ -34,6 +34,15 @@
     .PARAMETER PasswordPlaintext
     Optional plaintext password convenience parameter (alias: -Pass) for headless scripts and Windows CMD invocations. Immediately converted to a SecureString internally; for safer CI/CD usage prefer -Password or the ARCHIVELENS_PASSWORD environment variable.
 
+    .PARAMETER GitHubToken
+    Optional SecureString GitHub Personal Access Token for private repositories or higher API rate limits. Highest GitHub auth precedence (Tier 1).
+
+    .PARAMETER GitHubTokenPlaintext
+    Optional plaintext GitHub token convenience parameter (alias: -GHToken) for headless scripts and Windows CMD usage. Immediately converted to a SecureString internally; prefer -GitHubToken, GITHUB_TOKEN, GH_TOKEN, or GitHub CLI (gh auth login).
+
+    .PARAMETER KeepRepoRootFolder
+    When inspecting a GitHub repository URL, preserves GitHub's auto-generated top-level owner-repo-<commit>/ wrapper folder instead of stripping it by default.
+
     .PARAMETER IncludeGit
     Includes files inside .git directories. By default, .git directories are excluded and recorded in the inventory as Excluded.
 
@@ -44,13 +53,15 @@
     One or more wildcard patterns (e.g., '*.min.js', 'node_modules/*') to exclude from the readable content section.
 
     .PARAMETER IgnoreFile
-    Optional path to an explicit custom ignore file using .gitignore syntax. Always evaluated last (highest ignore-rule precedence). Throws FileNotFoundException if the file does not exist.
+    One or more ordered paths (absolute, relative, or file names in the current working directory) to explicit .gitignore-syntax ignore files.
+    Pass '.' to include '.archivelensignore' from the current working directory (other directory paths are rejected).
+    Files are evaluated left-to-right after archive-embedded rules using last-match-wins precedence (later files override earlier files). Throws if any specified file is missing, points to a directory, or is invalid.
 
     .PARAMETER UseGitIgnore
     Opt-in switch to also honor .gitignore files inside the archive (evaluated before .archivelensignore so .archivelensignore rules take priority).
 
     .PARAMETER NoIgnoreFile
-    Disables automatic discovery of archive-embedded and host-directory .archivelensignore files. Explicit -IgnoreFile and -UseGitIgnore flags still apply when specified.
+    Disables automatic discovery of archive-embedded .archivelensignore files. Explicit -IgnoreFile and -UseGitIgnore flags still apply when specified.
 
     .PARAMETER CaseSensitiveIgnore
     Enables POSIX-style case-sensitive matching for .archivelensignore, .gitignore, and -IgnoreFile rules (case-insensitive by default on Windows).
@@ -85,10 +96,10 @@
     Specifying -TokenizerModel without -EstimateTokens emits a warning and has no effect.
 
     .PARAMETER NoInteractive
-    Prevents interactive Read-Host prompts when ArchivePath is omitted or when an encrypted archive requires a password.
+    Prevents interactive Read-Host prompts when ArchivePath is omitted, when an encrypted archive requires a password, or when a private GitHub repository triggers Tier 4 PAT fallback.
 
     .PARAMETER PassThru
-    Returns a structured PSCustomObject containing summary statistics, encryption status, exit code, output format, and output path. Cannot be combined with stdout streaming.
+    Returns a structured PSCustomObject containing summary statistics, GitHub source metadata, encryption status, exit code, output format, optional token metrics, and output path. Cannot be combined with stdout streaming.
 
     .PARAMETER Force
     Overwrites OutputPath if the destination file already exists.
@@ -138,14 +149,24 @@
     Convert-ArchiveToText "C:\Projects\Example.zip" -ListOnly -AsJson -EstimateTokens | ConvertFrom-Json
 
     Performs a fast dry-run JSON scan with size-based token approximations and streams schemaVersion 1.2.0 JSON to stdout.
+
+    .EXAMPLE
+    Convert-ArchiveToText "https://github.com/owner/repo/tree/feat/oauth-flow" -UseGitIgnore -EstimateTokens
+
+    Downloads the specified GitHub branch zipball, strips the auto-generated wrapper directory, applies repository ignore rules, and writes owner-repo.txt in the current working directory.
+
+    .EXAMPLE
+    Convert-ArchiveToText "github.com/org/private-repo" -IgnoreFile "C:\Rules\base.ignore", "." -AsJson -Stdout | ConvertFrom-Json
+
+    Inspects a private GitHub repository (authenticating via GITHUB_TOKEN, GH_TOKEN, or gh CLI), layers base.ignore followed by the current directory's .archivelensignore, and streams schemaVersion 1.3.0 JSON to stdout.
     #>
     [System.Diagnostics.CodeAnalysis.SuppressMessageAttribute(
-            'PSAvoidUsingPlainTextForPassword',
-            '',
-            Justification = 'Intentional opt-in headless CLI/CMD convenience parameter; immediately converted to SecureString internally while -Password [SecureString] and ARCHIVELENS_PASSWORD remain preferred.'
-        )]
-        [CmdletBinding(SupportsShouldProcess = $true, ConfirmImpact = 'Medium')]
-        param(
+        'PSAvoidUsingPlainTextForPassword',
+        '',
+        Justification = 'Intentional opt-in headless CLI/CMD convenience parameters (-PasswordPlaintext, -GitHubTokenPlaintext); immediately converted to SecureString internally while SecureString parameters, environment variables, and gh CLI remain preferred.'
+    )]
+    [CmdletBinding(SupportsShouldProcess = $true, ConfirmImpact = 'Medium')]
+    param(
         [Parameter(Position = 0)]
         [AllowEmptyString()]
         [string]$ArchivePath,
@@ -172,6 +193,16 @@
         [string]$PasswordPlaintext,
 
         [Parameter()]
+        [System.Security.SecureString]$GitHubToken,
+
+        [Parameter()]
+        [Alias('GHToken')]
+        [string]$GitHubTokenPlaintext,
+
+        [Parameter()]
+        [switch]$KeepRepoRootFolder,
+
+        [Parameter()]
         [switch]$IncludeGit,
 
         [Parameter()]
@@ -181,7 +212,7 @@
         [string[]]$ExcludePattern = @(),
 
         [Parameter()]
-        [string]$IgnoreFile,
+        [string[]]$IgnoreFile = @(),
 
         [Parameter()]
         [switch]$UseGitIgnore,
@@ -239,7 +270,9 @@
     $stagingReportPath = $null
     $sectionDTempPath = $null
     $tempExtractDir = $null
+    $tempGitHubZipPath = $null
     $secretHandle = $null
+    $gitHubSource = $null
 
     $isListOnly = $ListOnly.IsPresent
     $isDeepScan = $DeepScan.IsPresent
@@ -298,86 +331,172 @@
         Write-Warning "The -TokenizerModel parameter ('$TokenizerModel') has no effect without -EstimateTokens. Supply -EstimateTokens to enable token estimation."
     }
 
-    # 2. Resolve and validate ArchivePath and optional explicit IgnoreFile (prompting interactively if omitted)
+    # 2. Resolve and validate ArchivePath (local archive or GitHub repository URL) and optional explicit IgnoreFile
     $promptedInteractively = $false
     if ([string]::IsNullOrWhiteSpace($ArchivePath))
     {
-        if ($NoInteractive -or [Console]::IsInputRedirected)
+        if (-not (Test-ArchiveLensInteractiveAllowed -NoInteractive $NoInteractive.IsPresent -IsStdoutMode $isStdoutMode))
         {
-            $errMsg = "ArchivePath is required. Supply -ArchivePath <path> to a supported archive ($script:SupportedExtensionsDisplay)."
+            $errMsg = "ArchivePath is required. Supply -ArchivePath <path-or-github-url> to a supported archive ($script:SupportedExtensionsDisplay) or GitHub repository URL."
             Write-Error -Message $errMsg -Category InvalidArgument
             throw [System.ArgumentException]::new($errMsg)
         }
 
-        $ArchivePath = Read-Host "Enter the full path to the input archive ($script:SupportedExtensionsDisplay)"
+        $ArchivePath = Read-Host "Enter the path to an archive ($script:SupportedExtensionsDisplay) or a GitHub repository URL"
         $promptedInteractively = $true
         if ([string]::IsNullOrWhiteSpace($ArchivePath))
         {
-            $errMsg = "No archive path was provided. Operation cancelled."
+            $errMsg = "No archive path or repository URL was provided. Operation cancelled."
             Write-Error -Message $errMsg -Category InvalidArgument
             throw [System.ArgumentException]::new($errMsg)
         }
     }
 
-    try
-    {
-        $resolvedArchivePath = Resolve-NormalizedFullPath -Path $ArchivePath
-    }
-    catch
-    {
-        $errMsg = "Invalid input archive path '$ArchivePath': $($_.Exception.Message)"
-        Write-Error -Message $errMsg -Category InvalidArgument
-        throw
-    }
+    $isGitHubInput = Test-GitHubRepositoryUrl -InputPath $ArchivePath
+    $resolvedArchivePath = $null
+    $reportArchivePath = $null
+    $formatInfo = $null
+    $archiveFormat = $null
 
-    if (-not (Test-Path -LiteralPath $resolvedArchivePath -PathType Leaf))
-    {
-        $errMsg = "Input archive not found at '$resolvedArchivePath'. Verify the file path and try again."
-        Write-Error -Message $errMsg -Category ObjectNotFound
-        throw [System.IO.FileNotFoundException]::new($errMsg, $resolvedArchivePath)
-    }
-
-    $formatInfo = Get-ArchiveFormatInfo -ArchivePath $resolvedArchivePath
-    if ($null -eq $formatInfo)
-    {
-        $archiveExtension = [System.IO.Path]::GetExtension($resolvedArchivePath).ToLowerInvariant()
-        $errMsg = "Unsupported archive extension '$archiveExtension' for '$resolvedArchivePath'. Supported formats in v$($script:ModuleVersion) are $script:SupportedExtensionsDisplay."
-        Write-Error -Message $errMsg -Category InvalidArgument
-        throw [System.NotSupportedException]::new($errMsg)
-    }
-
-    $archiveFormat = $formatInfo.Format
-
-    $resolvedIgnoreFilePath = $null
-    $prevalidatedExplicitIgnoreContent = $null
-    if ($PSBoundParameters.ContainsKey('IgnoreFile'))
+    if ($isGitHubInput)
     {
         try
         {
-            $resolvedIgnoreFilePath = Resolve-NormalizedFullPath -Path $IgnoreFile
+            $gitHubSource = ConvertFrom-GitHubRepositoryUrl -RepositoryUrl $ArchivePath
         }
         catch
         {
-            $errMsg = "Invalid ignore file path '$IgnoreFile': $($_.Exception.Message)"
+            $errMsg = $_.Exception.Message
             Write-Error -Message $errMsg -Category InvalidArgument
             throw
         }
 
-        if (-not (Test-Path -LiteralPath $resolvedIgnoreFilePath -PathType Leaf))
+        $reportArchivePath = $gitHubSource.NormalizedUrl
+        $formatInfo = @{
+            Format           = 'ZIP'
+            Extension        = '.zip'
+            RequiresSevenZip = $false
+            IsStreamFormat   = $false
+            IsCompoundTar    = $false
+        }
+        $archiveFormat = 'ZIP'
+    }
+    else
+    {
+        if ($KeepRepoRootFolder.IsPresent)
         {
-            $errMsg = "Explicit ignore file not found at '$resolvedIgnoreFilePath'. Verify the -IgnoreFile path and try again."
-            Write-Error -Message $errMsg -Category ObjectNotFound
-            throw [System.IO.FileNotFoundException]::new($errMsg, $resolvedIgnoreFilePath)
+            Write-Warning 'The -KeepRepoRootFolder parameter only applies when -ArchivePath is a GitHub repository URL. Proceeding normally.'
         }
 
-        $explicitIgnoreCheck = Read-ArchiveLensIgnoreFileFromDisk -FilePath $resolvedIgnoreFilePath
-        if (-not $explicitIgnoreCheck.Success)
+        try
         {
-            $errMsg = "Explicit ignore file '$resolvedIgnoreFilePath' could not be loaded: $($explicitIgnoreCheck.Error)"
-            Write-Error -Message $errMsg -Category InvalidData
-            throw [System.IO.InvalidDataException]::new($errMsg)
+            $resolvedArchivePath = Resolve-NormalizedFullPath -Path $ArchivePath
         }
-        $prevalidatedExplicitIgnoreContent = $explicitIgnoreCheck.Text
+        catch
+        {
+            $errMsg = "Invalid input archive path '$ArchivePath': $($_.Exception.Message)"
+            Write-Error -Message $errMsg -Category InvalidArgument
+            throw
+        }
+
+        if (-not (Test-Path -LiteralPath $resolvedArchivePath -PathType Leaf))
+        {
+            $errMsg = "Input archive not found at '$resolvedArchivePath'. Verify the file path and try again."
+            Write-Error -Message $errMsg -Category ObjectNotFound
+            throw [System.IO.FileNotFoundException]::new($errMsg, $resolvedArchivePath)
+        }
+
+        $formatInfo = Get-ArchiveFormatInfo -ArchivePath $resolvedArchivePath
+        if ($null -eq $formatInfo)
+        {
+            $archiveExtension = [System.IO.Path]::GetExtension($resolvedArchivePath).ToLowerInvariant()
+            $errMsg = "Unsupported archive extension '$archiveExtension' for '$resolvedArchivePath'. Supported formats in v$($script:ModuleVersion) are $script:SupportedExtensionsDisplay."
+            Write-Error -Message $errMsg -Category InvalidArgument
+            throw [System.NotSupportedException]::new($errMsg)
+        }
+
+        $archiveFormat = $formatInfo.Format
+        $reportArchivePath = $resolvedArchivePath
+    }
+
+    $currentWorkingDirectory = (Get-Location).ProviderPath
+    $prevalidatedExplicitIgnoreFiles = [System.Collections.Generic.List[hashtable]]::new()
+
+    if ($PSBoundParameters.ContainsKey('IgnoreFile'))
+    {
+        if ($null -eq $IgnoreFile -or $IgnoreFile.Count -eq 0)
+        {
+            $errMsg = 'At least one ignore file path (or ''.'' for the current directory ''.archivelensignore'') must be supplied when -IgnoreFile is specified.'
+            Write-Error -Message $errMsg -Category InvalidArgument
+            throw [System.ArgumentException]::new($errMsg)
+        }
+
+        foreach ($rawIgnoreEntry in $IgnoreFile)
+        {
+            $trimmedIgnore = if ($null -ne $rawIgnoreEntry) { $rawIgnoreEntry.Trim().Trim('"').Trim("'") } else { '' }
+            if ([string]::IsNullOrWhiteSpace($trimmedIgnore))
+            {
+                $errMsg = 'Ignore file path entries supplied to -IgnoreFile cannot be empty or whitespace.'
+                Write-Error -Message $errMsg -Category InvalidArgument
+                throw [System.ArgumentException]::new($errMsg)
+            }
+
+            $isCwdDotShorthand = ($trimmedIgnore -eq '.')
+            $resolvedIgnoreFilePath = $null
+
+            if ($isCwdDotShorthand)
+            {
+                $resolvedIgnoreFilePath = Resolve-NormalizedFullPath -Path '.archivelensignore' -BasePath $currentWorkingDirectory
+            }
+            else
+            {
+                try
+                {
+                    $resolvedIgnoreFilePath = Resolve-NormalizedFullPath -Path $trimmedIgnore -BasePath $currentWorkingDirectory
+                }
+                catch
+                {
+                    $errMsg = "Invalid ignore file path '$rawIgnoreEntry': $($_.Exception.Message)"
+                    Write-Error -Message $errMsg -Category InvalidArgument
+                    throw
+                }
+
+                if (Test-Path -LiteralPath $resolvedIgnoreFilePath -PathType Container)
+                {
+                    $errMsg = "Invalid -IgnoreFile path '$resolvedIgnoreFilePath': points to a directory, not a file. Pass a path to an ignore file, or pass '.' to load '.archivelensignore' from the current working directory."
+                    Write-Error -Message $errMsg -Category InvalidArgument
+                    throw [System.ArgumentException]::new($errMsg)
+                }
+            }
+
+            if (-not (Test-Path -LiteralPath $resolvedIgnoreFilePath -PathType Leaf))
+            {
+                $errMsg = if ($isCwdDotShorthand)
+                {
+                    "Explicit ignore file not found at '$resolvedIgnoreFilePath' (resolved from '-IgnoreFile .'). Verify that '.archivelensignore' exists in the current working directory."
+                }
+                else
+                {
+                    "Explicit ignore file not found at '$resolvedIgnoreFilePath'. Verify the -IgnoreFile path and try again."
+                }
+                Write-Error -Message $errMsg -Category ObjectNotFound
+                throw [System.IO.FileNotFoundException]::new($errMsg, $resolvedIgnoreFilePath)
+            }
+
+            $explicitIgnoreCheck = Read-ArchiveLensIgnoreFileFromDisk -FilePath $resolvedIgnoreFilePath
+            if (-not $explicitIgnoreCheck.Success)
+            {
+                $errMsg = "Explicit ignore file '$resolvedIgnoreFilePath' could not be loaded: $($explicitIgnoreCheck.Error)"
+                Write-Error -Message $errMsg -Category InvalidData
+                throw [System.IO.InvalidDataException]::new($errMsg)
+            }
+
+            $prevalidatedExplicitIgnoreFiles.Add(@{
+                Path    = $resolvedIgnoreFilePath
+                Label   = [System.IO.Path]::GetFileName($resolvedIgnoreFilePath)
+                Content = $explicitIgnoreCheck.Text
+            })
+        }
     }
 
     # 3. Resolve and validate OutputPath when writing to disk, and pre-check 7-Zip availability
@@ -387,7 +506,14 @@
     if ($shouldWriteToDisk)
     {
         $defaultExtension = if ($isJsonMode) { '.json' } else { '.txt' }
-        $defaultOutputCandidate = Get-ArchiveDefaultOutputPath -ArchivePath $resolvedArchivePath -Extension $defaultExtension
+        $defaultOutputCandidate = if ($isGitHubInput)
+        {
+            Get-GitHubDefaultOutputPath -Owner $gitHubSource.Owner -Repo $gitHubSource.Repo -Extension $defaultExtension -BaseDirectory $currentWorkingDirectory
+        }
+        else
+        {
+            Get-ArchiveDefaultOutputPath -ArchivePath $resolvedArchivePath -Extension $defaultExtension
+        }
 
         if (-not $outputPathBound -and $promptedInteractively -and -not $NoInteractive)
         {
@@ -443,8 +569,8 @@
             }
         }
 
-        # Reject OutputPath equal to ArchivePath
-        if ([string]::Equals($resolvedArchivePath, $resolvedOutputPath, [System.StringComparison]::OrdinalIgnoreCase))
+        # Reject OutputPath equal to local ArchivePath
+        if (-not $isGitHubInput -and [string]::Equals($resolvedArchivePath, $resolvedOutputPath, [System.StringComparison]::OrdinalIgnoreCase))
         {
             $errMsg = "OutputPath '$resolvedOutputPath' cannot be the same as the input ArchivePath."
             Write-Error -Message $errMsg -Category InvalidArgument
@@ -477,14 +603,14 @@
         }
     }
 
-    # Detect encrypted ZIP archives deterministically and route them through 7-Zip
+    # Detect encrypted ZIP archives deterministically and route them through 7-Zip (local archives only)
     $isZipPreDetectedEncrypted = $false
-    if (-not $formatInfo.RequiresSevenZip -and $formatInfo.Format -eq 'ZIP')
+    if (-not $isGitHubInput -and -not $formatInfo.RequiresSevenZip -and $formatInfo.Format -eq 'ZIP')
     {
         $isZipPreDetectedEncrypted = Test-ZipArchiveEncrypted -ArchivePath $resolvedArchivePath
     }
 
-    $useSevenZipForArchive = $formatInfo.RequiresSevenZip -or $isZipPreDetectedEncrypted
+    $useSevenZipForArchive = (-not $isGitHubInput) -and ($formatInfo.RequiresSevenZip -or $isZipPreDetectedEncrypted)
 
     # Pre-check 7-Zip availability when required by archive format or encrypted ZIP decryption
     if ($useSevenZipForArchive)
@@ -505,7 +631,7 @@
         }
     }
 
-    # SupportsShouldProcess (-WhatIf / -Confirm)
+    # SupportsShouldProcess (-WhatIf / -Confirm) — evaluated before any network downloads or file writes
     $shouldProcessTarget = if ($isStdoutMode)
     {
         'stdout'
@@ -516,29 +642,38 @@
     }
     else
     {
-        $resolvedArchivePath
+        $reportArchivePath
+    }
+
+    $actionSourceLabel = if ($isGitHubInput)
+    {
+        "GitHub repository '$($gitHubSource.Repository)'"
+    }
+    else
+    {
+        "'$resolvedArchivePath' ($archiveFormat)"
     }
 
     $actionDescription = if ($isJsonMode)
     {
         if ($isListOnly)
         {
-            "Scan '$resolvedArchivePath' ($archiveFormat) and generate structured JSON inventory"
+            "Inspect $actionSourceLabel and generate structured JSON inventory"
         }
         else
         {
-            "Extract '$resolvedArchivePath' ($archiveFormat) and generate structured JSON inspection report"
+            "Extract $actionSourceLabel and generate structured JSON inspection report"
         }
     }
     else
     {
         if ($isListOnly)
         {
-            "Scan '$resolvedArchivePath' ($archiveFormat) and generate text inventory report"
+            "Inspect $actionSourceLabel and generate text inventory report"
         }
         else
         {
-            "Extract '$resolvedArchivePath' ($archiveFormat) and generate text inspection report"
+            "Extract $actionSourceLabel and generate text inspection report"
         }
     }
 
@@ -555,7 +690,7 @@
         Write-Verbose "Note: Archive contents (including any configuration or .env files) will be consolidated into $destLabel. Use -ExcludeSensitive to filter common credential files."
     }
 
-    # 4. Prepare staging and temporary extraction paths
+    # 4. Prepare staging, temporary download, and temporary extraction paths
     $runId = [guid]::NewGuid().ToString('N')
     if ($shouldWriteToDisk)
     {
@@ -568,7 +703,7 @@
 
     try
     {
-        # Verify destination writability before performing expensive extraction
+        # Verify destination writability before performing expensive download or extraction
         if ($shouldWriteToDisk)
         {
             try
@@ -591,6 +726,25 @@
             }
         }
 
+        # 5. Download GitHub repository zipball (if applicable) and extract or inspect archive safely
+        if ($isGitHubInput)
+        {
+            $tempGitHubZipPath = Join-Path -Path ([System.IO.Path]::GetTempPath()) -ChildPath ("ArchiveLens_GitHub_" + $runId + '.zip')
+            Write-Verbose "Downloading GitHub repository '$($gitHubSource.Repository)' zipball to temporary path..."
+
+            [void](Get-GitHubRepositoryZipball `
+                -RepoInfo $gitHubSource `
+                -DestinationPath $tempGitHubZipPath `
+                -MaxDownloadBytes $maxTotalBytes `
+                -Version $script:ModuleVersion `
+                -GitHubToken $(if ($PSBoundParameters.ContainsKey('GitHubToken')) { $GitHubToken } else { $null }) `
+                -GitHubTokenPlaintext $(if ($PSBoundParameters.ContainsKey('GitHubTokenPlaintext')) { $GitHubTokenPlaintext } else { $null }) `
+                -NoInteractive $NoInteractive.IsPresent `
+                -IsStdoutMode $isStdoutMode)
+
+            $resolvedArchivePath = $tempGitHubZipPath
+        }
+
         # Create isolated extraction directory only when disk extraction is actually needed
         if (-not $isListOnly -or $isDeepScan)
         {
@@ -598,8 +752,7 @@
             Write-Verbose "Created temporary extraction directory: $tempExtractDir"
         }
 
-        # 5. Extract or inspect archive safely (with graceful password handling for encrypted archives)
-        Write-Verbose "Extracting $archiveFormat archive '$resolvedArchivePath'..."
+        Write-Verbose "Extracting $archiveFormat archive '$reportArchivePath'..."
         $listRes = $null
         $preloadedArchiveIgnoreEntries = $null
         $isFastListOnly = $isListOnly -and -not $isDeepScan
@@ -795,9 +948,21 @@
             }
         }
 
+        # Strip GitHub's auto-generated owner-repo-<commit>/ wrapper folder by default unless -KeepRepoRootFolder is set
+        if ($isGitHubInput -and -not $KeepRepoRootFolder.IsPresent)
+        {
+            $strippedWrapper = Remove-ArchiveSingleRootPrefix `
+                -DiscoveredEntries $discoveredEntries.ToArray() `
+                -PreloadedArchiveIgnoreEntries $preloadedArchiveIgnoreEntries
+            if (-not [string]::IsNullOrWhiteSpace($strippedWrapper))
+            {
+                Write-Verbose "Stripped GitHub zipball root wrapper directory '$strippedWrapper/'."
+            }
+        }
+
         $sortedEntries = @($discoveredEntries | Sort-Object -Property { $_.RelativePath } -Culture 'en-US')
 
-        # 7. Discover and compile ignore rules (.gitignore, .archivelensignore, -IgnoreFile)
+        # 7. Discover and compile ignore rules (.gitignore, .archivelensignore, ordered -IgnoreFile)
         $ignoreRuleSet = New-ArchiveLensIgnoreRuleSet `
             -ResolvedArchivePath $resolvedArchivePath `
             -DiscoveredEntries $sortedEntries `
@@ -805,8 +970,7 @@
             -PreloadedArchiveIgnoreEntries $preloadedArchiveIgnoreEntries `
             -UseGitIgnore:$UseGitIgnore.IsPresent `
             -NoIgnoreFile:$NoIgnoreFile.IsPresent `
-            -ExplicitIgnoreFilePath $resolvedIgnoreFilePath `
-            -PrevalidatedExplicitIgnoreContent $prevalidatedExplicitIgnoreContent `
+            -ExplicitIgnoreFiles $prevalidatedExplicitIgnoreFiles.ToArray() `
             -CaseSensitiveIgnore:$CaseSensitiveIgnore.IsPresent `
             -SevenZipFastListOnly:($isFastListOnly -and $useSevenZipForArchive) `
             -ArchiveFormat $archiveFormat
@@ -1100,7 +1264,7 @@
         {
             $jsonOutput = ConvertTo-ArchiveLensJsonReport `
                 -Version $script:ModuleVersion `
-                -ArchivePath $resolvedArchivePath `
+                -ArchivePath $reportArchivePath `
                 -ArchiveFormat $archiveFormat `
                 -StartTimeUtc $startTimeUtc `
                 -EndTimeUtc $completionTimeUtc `
@@ -1120,7 +1284,8 @@
                 -EstimatedContentTokens $contentTokenSum `
                 -SizeBasedEstimate:$isSizeBasedEstimate `
                 -EstimatedTotalTokensRef ([ref]$estimatedTotalTokensValue) `
-                -IsEncrypted $isEncrypted
+                -IsEncrypted $isEncrypted `
+                -GitHubSource $gitHubSource
 
             if ($isStdoutMode)
             {
@@ -1135,7 +1300,7 @@
         {
             $textOutput = Write-ArchiveLensTextReport `
                 -Version $script:ModuleVersion `
-                -ArchivePath $resolvedArchivePath `
+                -ArchivePath $reportArchivePath `
                 -ArchiveFormat $archiveFormat `
                 -ResolvedOutputPath $resolvedOutputPath `
                 -StartTimeUtc $startTimeUtc `
@@ -1161,7 +1326,8 @@
                 -SizeBasedEstimate:$isSizeBasedEstimate `
                 -EstimatedTotalTokensRef ([ref]$estimatedTotalTokensValue) `
                 -IsEncrypted $isEncrypted `
-                -WasDecrypted $wasDecrypted
+                -WasDecrypted $wasDecrypted `
+                -GitHubSource $gitHubSource
 
             if ($isStdoutMode)
             {
@@ -1228,8 +1394,11 @@
             [PSCustomObject]@{
                 ProductName            = 'ArchiveLens'
                 Version                = $script:ModuleVersion
-                ArchivePath            = $resolvedArchivePath
+                ArchivePath            = $reportArchivePath
                 ArchiveFormat          = $archiveFormat
+                SourceRepository       = if ($null -ne $gitHubSource) { $gitHubSource.Repository } else { $null }
+                SourceUrl              = if ($null -ne $gitHubSource) { $gitHubSource.NormalizedUrl } else { $null }
+                SourceRef              = if ($null -ne $gitHubSource) { $gitHubSource.Ref } else { $null }
                 IsEncrypted            = $isEncrypted
                 WasDecrypted           = $wasDecrypted
                 OutputFormat           = if ($isJsonMode) { 'JSON' } else { 'Text' }
@@ -1255,8 +1424,8 @@
         # Dispose internally allocated SecureString handles (never caller-owned SecureStrings)
         Clear-ArchiveLensSecretHandle -SecretHandle $secretHandle
 
-        # Clean up temporary staging files if they still exist
-        foreach ($tmpFile in @($stagingReportPath, $sectionDTempPath))
+        # Clean up temporary staging files and downloaded GitHub zipball if they still exist
+        foreach ($tmpFile in @($stagingReportPath, $sectionDTempPath, $tempGitHubZipPath))
         {
             if (-not [string]::IsNullOrWhiteSpace($tmpFile) -and (Test-Path -LiteralPath $tmpFile))
             {

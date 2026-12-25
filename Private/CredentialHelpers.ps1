@@ -81,9 +81,9 @@ function Resolve-ArchiveLensSecret
     <#
     .SYNOPSIS
     Resolves a secret following strict precedence:
-      1. SecureString parameter (-Password)
-      2. Plaintext string parameter (-PasswordPlaintext) — immediately converted to SecureString
-      3. Environment variable (default: ARCHIVELENS_PASSWORD) — immediately converted to SecureString
+      1. SecureString parameter (e.g., -Password or -GitHubToken)
+      2. Plaintext string parameter (e.g., -PasswordPlaintext or -GitHubTokenPlaintext) — immediately converted to SecureString
+      3. Environment variable(s) in order (default: ARCHIVELENS_PASSWORD) — immediately converted to SecureString
       4. None supplied (returns HasSecret = $false)
     Tracks OwnsSecret so caller-provided SecureString instances are never disposed by ArchiveLens.
     #>
@@ -99,21 +99,32 @@ function Resolve-ArchiveLensSecret
         [string]$PlaintextSecret = $null,
 
         [Parameter()]
-        [string]$EnvironmentVariableName = 'ARCHIVELENS_PASSWORD'
+        [string]$EnvironmentVariableName = 'ARCHIVELENS_PASSWORD',
+
+        [Parameter()]
+        [AllowNull()]
+        [string[]]$EnvironmentVariableNames = $null,
+
+        [Parameter()]
+        [string]$SecretLabel = 'password',
+
+        [Parameter()]
+        [string]$SecureParameterName = '-Password'
     )
 
     if ($null -ne $SecureSecret -and $SecureSecret.Length -gt 0)
     {
         if (-not [string]::IsNullOrEmpty($PlaintextSecret))
         {
-            Write-Verbose 'Multiple password parameters supplied; using -Password (SecureString) per precedence order.'
+            Write-Verbose "Multiple $SecretLabel parameters supplied; using $SecureParameterName (SecureString) per precedence order."
         }
 
         return @{
-            Secret     = $SecureSecret
-            Source     = 'ParameterSecure'
-            OwnsSecret = $false
-            HasSecret  = $true
+            Secret              = $SecureSecret
+            Source              = 'ParameterSecure'
+            EnvironmentVariable = $null
+            OwnsSecret          = $false
+            HasSecret           = $true
         }
     }
 
@@ -121,27 +132,47 @@ function Resolve-ArchiveLensSecret
     {
         $converted = ConvertTo-ArchiveLensSecureString -Plaintext $PlaintextSecret
         return @{
-            Secret     = $converted
-            Source     = 'ParameterPlaintext'
-            OwnsSecret = $true
-            HasSecret  = ($null -ne $converted)
+            Secret              = $converted
+            Source              = 'ParameterPlaintext'
+            EnvironmentVariable = $null
+            OwnsSecret          = $true
+            HasSecret           = ($null -ne $converted)
         }
     }
 
-    if (-not [string]::IsNullOrWhiteSpace($EnvironmentVariableName))
+    $envCandidates = if ($null -ne $EnvironmentVariableNames -and $EnvironmentVariableNames.Count -gt 0)
     {
+        $EnvironmentVariableNames
+    }
+    elseif (-not [string]::IsNullOrWhiteSpace($EnvironmentVariableName))
+    {
+        @($EnvironmentVariableName)
+    }
+    else
+    {
+        @()
+    }
+
+    foreach ($envVarName in $envCandidates)
+    {
+        if ([string]::IsNullOrWhiteSpace($envVarName))
+        {
+            continue
+        }
+
         $envValue = $null
         try
         {
-            $envValue = [Environment]::GetEnvironmentVariable($EnvironmentVariableName)
+            $envValue = [Environment]::GetEnvironmentVariable($envVarName)
             if (-not [string]::IsNullOrEmpty($envValue))
             {
                 $convertedEnv = ConvertTo-ArchiveLensSecureString -Plaintext $envValue
                 return @{
-                    Secret     = $convertedEnv
-                    Source     = 'Environment'
-                    OwnsSecret = $true
-                    HasSecret  = ($null -ne $convertedEnv)
+                    Secret              = $convertedEnv
+                    Source              = 'Environment'
+                    EnvironmentVariable = $envVarName
+                    OwnsSecret          = $true
+                    HasSecret           = ($null -ne $convertedEnv)
                 }
             }
         }
@@ -152,10 +183,11 @@ function Resolve-ArchiveLensSecret
     }
 
     return @{
-        Secret     = $null
-        Source     = 'None'
-        OwnsSecret = $false
-        HasSecret  = $false
+        Secret              = $null
+        Source              = 'None'
+        EnvironmentVariable = $null
+        OwnsSecret          = $false
+        HasSecret           = $false
     }
 }
 
@@ -252,8 +284,8 @@ function Remove-ArchiveLensSensitiveText
 {
     <#
     .SYNOPSIS
-    Scrubs raw secret substrings and -p<password> command echoes from captured external tool output
-    so credentials never leak into exception messages, logs, or reports.
+    Scrubs raw secret substrings, 7-Zip -p<password> echoes, Authorization headers, GitHub PAT patterns,
+    and signed download query tokens from captured tool/HTTP output so credentials never leak into exceptions or logs.
     #>
     [CmdletBinding()]
     param(
@@ -282,6 +314,12 @@ function Remove-ArchiveLensSensitiveText
     # Scrub any echoed 7-Zip -p<password> argument while preserving -p- (no-password flag)
     $scrubbed = [regex]::Replace($scrubbed, '(?<=^|\s)"-p(?!-"(?:\s|$))[^"\r\n]+"', '"-p[REDACTED]"')
     $scrubbed = [regex]::Replace($scrubbed, '(?<=^|\s)-p(?!-(?:\s|$))\S+', '-p[REDACTED]')
+
+    # Scrub Authorization Bearer/token headers, GitHub PAT formats, and signed query tokens
+    $scrubbed = [regex]::Replace($scrubbed, '(?i)(Authorization\s*:\s*(?:Bearer|token)\s+)\S+', '$1[REDACTED]')
+    $scrubbed = [regex]::Replace($scrubbed, '\b(?:gh[pousr]_[A-Za-z0-9_]{20,}|github_pat_[A-Za-z0-9_]{20,})\b', '[REDACTED]')
+    $scrubbed = [regex]::Replace($scrubbed, '(?i)([?&](?:token|access_token|sig|signature)=)[^&\s"''<>]+', '$1[REDACTED]')
+    $scrubbed = [regex]::Replace($scrubbed, '(?i)(https?://)[^/@\s]+@', '$1[REDACTED]@')
 
     return $scrubbed
 }
