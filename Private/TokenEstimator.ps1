@@ -267,7 +267,7 @@ namespace ArchiveLens.Internal
     catch
     {
         $script:TokenEstimatorUseNativeEngine = $false
-        Write-Verbose "ArchiveLens token estimator could not compile inline C# helper ($($_.Exception.Message)); using pure .NET UTF-8 fallback estimator."
+        Write-Verbose "ArchiveLens token estimator could not compile inline C# helper ($( $_.Exception.Message )); using pure .NET UTF-8 fallback estimator."
     }
 
     return $script:TokenEstimatorUseNativeEngine
@@ -288,10 +288,18 @@ function Get-ArchiveLensTokenizerProfileId
 
     switch ($TokenizerModel)
     {
-        'cl100k_base' { return 1 }
-        'o200k_base'  { return 2 }
-        'claude'      { return 3 }
-        default       { return 0 }
+        'cl100k_base' {
+            return 1
+        }
+        'o200k_base'  {
+            return 2
+        }
+        'claude'      {
+            return 3
+        }
+        default       {
+            return 0
+        }
     }
 }
 
@@ -312,7 +320,7 @@ function Measure-ArchiveLensTokenCount
         [string]$TokenizerModel = 'heuristic'
     )
 
-    if ([string]::IsNullOrEmpty($Text))
+    if ( [string]::IsNullOrEmpty($Text))
     {
         return 0L
     }
@@ -331,10 +339,18 @@ function Measure-ArchiveLensTokenCount
 
     switch ($TokenizerModel)
     {
-        'cl100k_base' { $asciiFactor = 0.275; $extraFactor = 0.50 }
-        'o200k_base'  { $asciiFactor = 0.250; $extraFactor = 0.34 }
-        'claude'      { $asciiFactor = 0.285; $extraFactor = 0.44 }
-        default       { $asciiFactor = 0.268; $extraFactor = 0.42 }
+        'cl100k_base' {
+            $asciiFactor = 0.275; $extraFactor = 0.50
+        }
+        'o200k_base'  {
+            $asciiFactor = 0.250; $extraFactor = 0.34
+        }
+        'claude'      {
+            $asciiFactor = 0.285; $extraFactor = 0.44
+        }
+        default       {
+            $asciiFactor = 0.268; $extraFactor = 0.42
+        }
     }
 
     $estimate = ($charCount * $asciiFactor) + ($extraBytes * $extraFactor)
@@ -365,10 +381,18 @@ function Measure-ArchiveLensSizeBasedTokenCount
 
     switch ($TokenizerModel)
     {
-        'cl100k_base' { $bytesPerToken = 3.85 }
-        'o200k_base'  { $bytesPerToken = 4.15 }
-        'claude'      { $bytesPerToken = 3.75 }
-        default       { $bytesPerToken = 4.00 }
+        'cl100k_base' {
+            $bytesPerToken = 3.85
+        }
+        'o200k_base'  {
+            $bytesPerToken = 4.15
+        }
+        'claude'      {
+            $bytesPerToken = 3.75
+        }
+        default       {
+            $bytesPerToken = 4.00
+        }
     }
 
     $rounded = [long][Math]::Round($SizeBytes / $bytesPerToken, [System.MidpointRounding]::AwayFromZero)

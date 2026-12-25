@@ -10,12 +10,12 @@
     )
 
     $trimmed = $Path.Trim().Trim('"')
-    if ([string]::IsNullOrWhiteSpace($trimmed))
+    if ( [string]::IsNullOrWhiteSpace($trimmed))
     {
         throw [System.ArgumentException]::new("Path cannot be empty or whitespace.")
     }
 
-    if ([System.IO.Path]::IsPathRooted($trimmed))
+    if ( [System.IO.Path]::IsPathRooted($trimmed))
     {
         return [System.IO.Path]::GetFullPath($trimmed)
     }
@@ -41,7 +41,14 @@ function Get-ArchiveDefaultOutputPath
         [string]$Extension = '.txt'
     )
 
-    $normalizedExt = if ($Extension.StartsWith('.')) { $Extension } else { ".$Extension" }
+    $normalizedExt = if ( $Extension.StartsWith('.'))
+    {
+        $Extension
+    }
+    else
+    {
+        ".$Extension"
+    }
     $dir = [System.IO.Path]::GetDirectoryName($ArchivePath)
     $fileName = [System.IO.Path]::GetFileName($ArchivePath)
 
@@ -73,7 +80,7 @@ function Test-ChildPathSafe
         [string]$CandidateRelativePath
     )
 
-    if ([string]::IsNullOrWhiteSpace($CandidateRelativePath))
+    if ( [string]::IsNullOrWhiteSpace($CandidateRelativePath))
     {
         return $false
     }

@@ -76,9 +76,18 @@
     )
 
     $filterCount = 0
-    if ($PSBoundParameters.ContainsKey('TargetVersion'))            { $filterCount++ }
-    if ($PSBoundParameters.ContainsKey('RemoveOlderThan'))          { $filterCount++ }
-    if ($PSBoundParameters.ContainsKey('RemoveOlderThanOrEqualTo')) { $filterCount++ }
+    if ( $PSBoundParameters.ContainsKey('TargetVersion'))
+    {
+        $filterCount++
+    }
+    if ( $PSBoundParameters.ContainsKey('RemoveOlderThan'))
+    {
+        $filterCount++
+    }
+    if ( $PSBoundParameters.ContainsKey('RemoveOlderThanOrEqualTo'))
+    {
+        $filterCount++
+    }
 
     if ($filterCount -gt 1)
     {
@@ -113,7 +122,7 @@
         {
             if (Test-Path -LiteralPath $modRoot -PathType Container)
             {
-                if ($PSCmdlet.ShouldProcess($modRoot, 'Remove PowerShell module root directory (all versions)'))
+                if ( $PSCmdlet.ShouldProcess($modRoot, 'Remove PowerShell module root directory (all versions)'))
                 {
                     Remove-Item -LiteralPath $modRoot -Recurse -Force
                     Write-Host "Removed module directory: $modRoot" -ForegroundColor Green
@@ -135,7 +144,7 @@
     [scriptblock]$predicate = $null
     $reasonText = ''
 
-    if ($PSBoundParameters.ContainsKey('TargetVersion'))
+    if ( $PSBoundParameters.ContainsKey('TargetVersion'))
     {
         [version]$targetVer = ConvertTo-ArchiveLensCleanVersion -InputVersion $TargetVersion -ParameterName 'TargetVersion'
         $reasonText = "TargetVersion == $targetVer"

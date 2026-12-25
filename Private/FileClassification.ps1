@@ -148,7 +148,7 @@ function Test-DecodedTextPlausibility
         [string]$DecodedText
     )
 
-    if ([string]::IsNullOrEmpty($DecodedText))
+    if ( [string]::IsNullOrEmpty($DecodedText))
     {
         return $true
     }
@@ -298,7 +298,7 @@ function Get-FileMetadataExclusion
     {
         foreach ($pattern in $ExcludePattern)
         {
-            if ([string]::IsNullOrWhiteSpace($pattern))
+            if ( [string]::IsNullOrWhiteSpace($pattern))
             {
                 continue
             }
@@ -333,7 +333,7 @@ function Get-FileMetadataExclusion
     {
         return @{
             Status = 'Skipped'
-            Reason = "Known binary file extension ($($ext.ToLowerInvariant()))"
+            Reason = "Known binary file extension ($($ext.ToLowerInvariant() ))"
         }
     }
 
@@ -394,14 +394,14 @@ function Read-AndClassifyFile
     )
 
     $result = @{
-        RelativePath    = $RelativePath
-        FullName        = $FileInfo.FullName
-        SizeBytes       = $FileInfo.Length
-        Status          = 'Skipped'
-        Encoding        = '-'
-        Reason          = ''
-        Content         = $null
-        LastWriteUtc    = $FileInfo.LastWriteTimeUtc
+        RelativePath = $RelativePath
+        FullName = $FileInfo.FullName
+        SizeBytes = $FileInfo.Length
+        Status = 'Skipped'
+        Encoding = '-'
+        Reason = ''
+        Content = $null
+        LastWriteUtc = $FileInfo.LastWriteTimeUtc
         EstimatedTokens = $null
     }
 
@@ -445,7 +445,7 @@ function Read-AndClassifyFile
     catch
     {
         $result.Status = 'Failed'
-        $result.Reason = "File read error: $($_.Exception.Message)"
+        $result.Reason = "File read error: $( $_.Exception.Message )"
         return $result
     }
 
@@ -538,7 +538,14 @@ function Read-AndClassifyFile
             if (Test-DecodedTextPlausibility -DecodedText $decoded16)
             {
                 $result.Status = 'Text'
-                $result.Encoding = if ($isBigEndian) { 'UTF-16 BE (No BOM)' } else { 'UTF-16 LE (No BOM)' }
+                $result.Encoding = if ($isBigEndian)
+                {
+                    'UTF-16 BE (No BOM)'
+                }
+                else
+                {
+                    'UTF-16 LE (No BOM)'
+                }
                 $result.Reason = 'Included'
                 if ($EstimateTokens)
                 {

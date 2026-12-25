@@ -10,7 +10,7 @@
         [string]$ParameterName = 'Version'
     )
 
-    if ([string]::IsNullOrWhiteSpace($InputVersion))
+    if ( [string]::IsNullOrWhiteSpace($InputVersion))
     {
         throw [System.ArgumentException]::new("The version value supplied to -$ParameterName cannot be empty or whitespace.")
     }
@@ -32,7 +32,7 @@
 function Get-ArchiveLensNormalizedPathEntry
 {
     param([string]$Entry)
-    if ([string]::IsNullOrWhiteSpace($Entry))
+    if ( [string]::IsNullOrWhiteSpace($Entry))
     {
         return ''
     }
@@ -59,12 +59,12 @@ function Get-ArchiveLensInstalledVersionDirectories
     {
         $cleanName = $dir.Name -replace '^[vV]+', ''
         [version]$ver = $null
-        if ([version]::TryParse($cleanName, [ref]$ver))
+        if ( [version]::TryParse($cleanName, [ref]$ver))
         {
             $results.Add([PSCustomObject]@{
                 FolderName = $dir.Name
-                FullPath   = $dir.FullName
-                Version    = $ver
+                FullPath = $dir.FullName
+                Version = $ver
             })
         }
     }
@@ -93,7 +93,7 @@ function Remove-ArchiveLensLegacyRootFiles
         $legacyFile = Join-Path -Path $ModuleRootPath -ChildPath $fName
         if (Test-Path -LiteralPath $legacyFile -PathType Leaf)
         {
-            if ($PSCmdlet.ShouldProcess($legacyFile, 'Remove legacy flat module file'))
+            if ( $PSCmdlet.ShouldProcess($legacyFile, 'Remove legacy flat module file'))
             {
                 Remove-Item -LiteralPath $legacyFile -Force
             }
@@ -132,10 +132,10 @@ function Invoke-ArchiveLensVersionPruning
 
             if ($shouldDelete)
             {
-                if ($PSCmdlet.ShouldProcess($item.FullPath, "Remove version $($item.FolderName) ($ReasonDescription)"))
+                if ( $PSCmdlet.ShouldProcess($item.FullPath, "Remove version $( $item.FolderName ) ($ReasonDescription)"))
                 {
                     Remove-Item -LiteralPath $item.FullPath -Recurse -Force
-                    Write-Host "Removed version $($item.FolderName): $($item.FullPath)" -ForegroundColor Green
+                    Write-Host "Removed version $( $item.FolderName ): $( $item.FullPath )" -ForegroundColor Green
                     $removedCount++
                 }
             }
@@ -146,7 +146,7 @@ function Invoke-ArchiveLensVersionPruning
             $remainingItems = @(Get-ChildItem -LiteralPath $modRoot -Force -ErrorAction SilentlyContinue)
             if ($remainingItems.Count -eq 0)
             {
-                if ($PSCmdlet.ShouldProcess($modRoot, 'Remove empty module root directory'))
+                if ( $PSCmdlet.ShouldProcess($modRoot, 'Remove empty module root directory'))
                 {
                     Remove-Item -LiteralPath $modRoot -Force -ErrorAction SilentlyContinue
                 }
@@ -173,7 +173,7 @@ function Remove-ArchiveLensSharedCliAndPath
 
     if (Test-Path -LiteralPath $CliRootDirectory -PathType Container)
     {
-        if ($PSCmdlet.ShouldProcess($CliRootDirectory, 'Remove CLI launcher directory'))
+        if ( $PSCmdlet.ShouldProcess($CliRootDirectory, 'Remove CLI launcher directory'))
         {
             Remove-Item -LiteralPath $CliRootDirectory -Recurse -Force
             Write-Host "Removed CLI directory: $CliRootDirectory" -ForegroundColor Green
@@ -195,7 +195,7 @@ function Remove-ArchiveLensSharedCliAndPath
             $newPath = $entries -join ';'
             if ($newPath -ne $currentUserPath)
             {
-                if ($PSCmdlet.ShouldProcess('HKCU\Environment\Path', "Remove '$CliBinDirectory' from User PATH"))
+                if ( $PSCmdlet.ShouldProcess('HKCU\Environment\Path', "Remove '$CliBinDirectory' from User PATH"))
                 {
                     [Environment]::SetEnvironmentVariable('Path', $newPath, 'User')
                     Write-Host "Removed '$CliBinDirectory' from User PATH." -ForegroundColor Green
@@ -230,7 +230,7 @@ function Copy-ArchiveLensPackageToDirectory
         [string]$ActionLabel
     )
 
-    if ($PSCmdlet.ShouldProcess($DestinationDirectory, $ActionLabel))
+    if ( $PSCmdlet.ShouldProcess($DestinationDirectory, $ActionLabel))
     {
         if (Test-Path -LiteralPath $DestinationDirectory -PathType Container)
         {
@@ -325,8 +325,8 @@ function Sync-ArchiveLensCliWithHighestRemainingVersion
 
     if ($needsSync)
     {
-        $actionLabel = "Synchronize CLI launcher to highest remaining version ($($HighestVersionDirectory.FolderName))"
-        if ($PSCmdlet.ShouldProcess($CliBinDirectory, $actionLabel))
+        $actionLabel = "Synchronize CLI launcher to highest remaining version ($( $HighestVersionDirectory.FolderName ))"
+        if ( $PSCmdlet.ShouldProcess($CliBinDirectory, $actionLabel))
         {
             Copy-ArchiveLensPackageToDirectory `
                 -SourceDirectory $HighestVersionDirectory.FullPath `
@@ -336,7 +336,7 @@ function Sync-ArchiveLensCliWithHighestRemainingVersion
                 -ActionLabel $actionLabel `
                 -Confirm:$false `
                 -WhatIf:$false
-            Write-Host "Synchronized CLI launcher to highest remaining version ($($HighestVersionDirectory.FolderName))." -ForegroundColor Cyan
+            Write-Host "Synchronized CLI launcher to highest remaining version ($( $HighestVersionDirectory.FolderName ))." -ForegroundColor Cyan
         }
     }
 }
