@@ -1,11 +1,11 @@
-#Requires -Version 5.1
+﻿#Requires -Version 5.1
 <#
 .SYNOPSIS
 Installs or uninstalls ArchiveLens for the current Windows user with side-by-side semantic versioning support.
 
 .DESCRIPTION
 Copies the ArchiveLens module to the current user's PowerShell Modules directory under a version-specific
-subdirectory (e.g., Documents\PowerShell\Modules\ArchiveLens\0.3.0 and Documents\WindowsPowerShell\Modules\ArchiveLens\0.3.0),
+subdirectory (e.g., Documents\PowerShell\Modules\ArchiveLens\0.5.1 and Documents\WindowsPowerShell\Modules\ArchiveLens\0.5.1),
 and installs the CMD launcher (ArchiveToText.cmd) into %LOCALAPPDATA%\Programs\ArchiveLens\bin.
 Supports side-by-side installations, targeted version pruning, and automatic cleanup of the shared CLI launcher
 and User PATH entry when all versions are uninstalled.
@@ -107,6 +107,10 @@ $requiredFiles = @(
     'ArchiveToText.cmd',
     'README.md',
     'LICENSE.txt'
+)
+$requiredDirectories = @(
+    'Public',
+    'Private'
 )
 
 #region Helper Functions
@@ -344,7 +348,8 @@ function Copy-PackageFilesToDirectory
 {
     <#
     .SYNOPSIS
-    Copies the required ArchiveLens runtime files from SourceDirectory to DestinationDirectory.
+    Copies ArchiveLens root files and optional modular subdirectories (Public, Private) from SourceDirectory to DestinationDirectory,
+    clearing prior destination items first so flat/modular upgrades and downgrades never leave stale files behind.
     #>
     [CmdletBinding(SupportsShouldProcess = $true)]
     param(
@@ -357,15 +362,22 @@ function Copy-PackageFilesToDirectory
         [Parameter(Mandatory = $true)]
         [string[]]$FileNames,
 
+        [Parameter()]
+        [string[]]$DirectoryNames = @(),
+
         [Parameter(Mandatory = $true)]
         [string]$ActionLabel
     )
 
-    if ( $PSCmdlet.ShouldProcess($DestinationDirectory, $ActionLabel))
+    if ($PSCmdlet.ShouldProcess($DestinationDirectory, $ActionLabel))
     {
         if (Test-Path -LiteralPath $DestinationDirectory -PathType Container)
         {
-            Remove-Item -LiteralPath "$DestinationDirectory\*" -Recurse -Force -ErrorAction SilentlyContinue
+            $existingItems = @(Get-ChildItem -LiteralPath $DestinationDirectory -Force -ErrorAction SilentlyContinue)
+            foreach ($item in $existingItems)
+            {
+                Remove-Item -LiteralPath $item.FullName -Recurse -Force -ErrorAction Stop
+            }
         }
         else
         {
@@ -376,7 +388,20 @@ function Copy-PackageFilesToDirectory
         {
             $src = Join-Path -Path $SourceDirectory -ChildPath $file
             $dst = Join-Path -Path $DestinationDirectory -ChildPath $file
-            Copy-Item -LiteralPath $src -Destination $dst -Force
+            if (Test-Path -LiteralPath $src -PathType Leaf)
+            {
+                Copy-Item -LiteralPath $src -Destination $dst -Force
+            }
+        }
+
+        foreach ($dirName in $DirectoryNames)
+        {
+            $srcDir = Join-Path -Path $SourceDirectory -ChildPath $dirName
+            if (Test-Path -LiteralPath $srcDir -PathType Container)
+            {
+                $dstDir = Join-Path -Path $DestinationDirectory -ChildPath $dirName
+                Copy-Item -LiteralPath $srcDir -Destination $dstDir -Recurse -Force
+            }
         }
     }
 }
@@ -500,7 +525,7 @@ function Sync-CliLauncherWithHighestRemainingVersion
 {
     <#
     .SYNOPSIS
-    Ensures the shared CLI launcher ($InstallRoot\bin) matches the highest remaining installed module version.
+    Ensures the shared CLI launcher ($InstallRoot\bin) matches the highest remaining installed module version and layout.
     #>
     [CmdletBinding(SupportsShouldProcess = $true)]
     param(
@@ -511,7 +536,10 @@ function Sync-CliLauncherWithHighestRemainingVersion
         [string]$CliBinDirectory,
 
         [Parameter(Mandatory = $true)]
-        [string[]]$FileNames
+        [string[]]$FileNames,
+
+        [Parameter()]
+        [string[]]$DirectoryNames = @()
     )
 
     if (-not (Test-Path -LiteralPath $CliBinDirectory -PathType Container))
@@ -530,7 +558,21 @@ function Sync-CliLauncherWithHighestRemainingVersion
             [version]$cliVer = ConvertTo-CleanVersion -InputVersion ([string]$cliData['ModuleVersion'])
             if ($cliVer -eq $HighestVersionDirectory.Version)
             {
-                $needsSync = $false
+                $layoutMatches = $true
+                foreach ($dirName in $DirectoryNames)
+                {
+                    $srcHasDir = Test-Path -LiteralPath (Join-Path -Path $HighestVersionDirectory.FullPath -ChildPath $dirName) -PathType Container
+                    $cliHasDir = Test-Path -LiteralPath (Join-Path -Path $CliBinDirectory -ChildPath $dirName) -PathType Container
+                    if ($srcHasDir -ne $cliHasDir)
+                    {
+                        $layoutMatches = $false
+                        break
+                    }
+                }
+                if ($layoutMatches)
+                {
+                    $needsSync = $false
+                }
             }
         }
         catch
@@ -541,12 +583,19 @@ function Sync-CliLauncherWithHighestRemainingVersion
 
     if ($needsSync)
     {
-        Copy-PackageFilesToDirectory `
-            -SourceDirectory $HighestVersionDirectory.FullPath `
-            -DestinationDirectory $CliBinDirectory `
-            -FileNames $FileNames `
-            -ActionLabel "Synchronize CLI launcher to highest remaining version ($( $HighestVersionDirectory.FolderName ))"
-        Write-Host "Synchronized CLI launcher to highest remaining version ($( $HighestVersionDirectory.FolderName ))." -ForegroundColor Cyan
+        $actionLabel = "Synchronize CLI launcher to highest remaining version ($($HighestVersionDirectory.FolderName))"
+        if ($PSCmdlet.ShouldProcess($CliBinDirectory, $actionLabel))
+        {
+            Copy-PackageFilesToDirectory `
+                -SourceDirectory $HighestVersionDirectory.FullPath `
+                -DestinationDirectory $CliBinDirectory `
+                -FileNames $FileNames `
+                -DirectoryNames $DirectoryNames `
+                -ActionLabel $actionLabel `
+                -Confirm:$false `
+                -WhatIf:$false
+            Write-Host "Synchronized CLI launcher to highest remaining version ($($HighestVersionDirectory.FolderName))." -ForegroundColor Cyan
+        }
     }
 }
 
@@ -670,7 +719,8 @@ if ($Uninstall)
         Sync-CliLauncherWithHighestRemainingVersion `
             -HighestVersionDirectory $remainingVersions[0] `
             -CliBinDirectory $cliBinDir `
-            -FileNames $requiredFiles
+            -FileNames $requiredFiles `
+            -DirectoryNames $requiredDirectories
     }
 
     Write-Host "ArchiveLens targeted uninstallation complete." -ForegroundColor Green
@@ -685,7 +735,7 @@ if ($CleanInstall -and $RemoveOlderVersions)
     throw [System.ArgumentException]::new("Cannot specify both -CleanInstall and -RemoveOlderVersions at the same time.")
 }
 
-# Verify source files exist in $PSScriptRoot
+# Verify source files and modular folders exist in $PSScriptRoot
 foreach ($file in $requiredFiles)
 {
     $srcFile = Join-Path -Path $PSScriptRoot -ChildPath $file
@@ -694,6 +744,25 @@ foreach ($file in $requiredFiles)
         throw [System.IO.FileNotFoundException]::new(
                 "Installation aborted: Required source file '$srcFile' is missing.",
                 $srcFile
+        )
+    }
+}
+
+foreach ($dirName in $requiredDirectories)
+{
+    $srcDir = Join-Path -Path $PSScriptRoot -ChildPath $dirName
+    if (-not (Test-Path -LiteralPath $srcDir -PathType Container))
+    {
+        throw [System.IO.DirectoryNotFoundException]::new(
+                "Installation aborted: Required module directory '$srcDir' is missing."
+        )
+    }
+
+    $dirScripts = @(Get-ChildItem -LiteralPath $srcDir -Filter '*.ps1' -File -ErrorAction Stop)
+    if ($dirScripts.Count -eq 0)
+    {
+        throw [System.IO.FileNotFoundException]::new(
+                "Installation aborted: Required module directory '$srcDir' contains no .ps1 files."
         )
     }
 }
@@ -714,6 +783,7 @@ foreach ($modRoot in $moduleTargets)
         -SourceDirectory $PSScriptRoot `
         -DestinationDirectory $versionDir `
         -FileNames $requiredFiles `
+        -DirectoryNames $requiredDirectories `
         -ActionLabel "Install ArchiveLens $versionFolderName PowerShell Module"
 
     if (-not $WhatIfPreference)
@@ -747,6 +817,7 @@ Copy-PackageFilesToDirectory `
     -SourceDirectory $PSScriptRoot `
     -DestinationDirectory $cliBinDir `
     -FileNames $requiredFiles `
+    -DirectoryNames $requiredDirectories `
     -ActionLabel 'Install CMD launcher and scripts'
 
 if (-not $WhatIfPreference)

@@ -5,6 +5,18 @@ All notable changes to **ArchiveLens** will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.5.1] - 2026-12-25
+
+### Changed & Fixed
+- Refactored the monolithic `ArchiveLens.psm1` into the standard PowerShell modular layout (`Public/` one-cmdlet-per-file + domain-grouped `Private/` helpers + thin deterministic `ArchiveLens.psm1` loader) with zero behavioral regressions.
+- Made `ArchiveLens.psd1` the single source of truth for `$script:ModuleVersion` at module load time and removed the unused private `Expand-RarArchiveSafely` wrapper.
+- Updated `Install.ps1` and `Private/LifecycleHelpers.ps1` to install and synchronize `Public/` and `Private/` directories alongside root files, with full backward compatibility when coexisting with or rolling back to legacy flat releases (`0.1.0`–`0.5.0`).
+- Fixed a destination-cleanup bug (`Remove-Item -LiteralPath "$dir\*"`) in both `Install.ps1` and CLI synchronization so upgrades and downgrades cleanly remove stale files and subdirectories instead of leaving leftover `Public/` or `Private/` folders in `bin\`.
+- Updated `.github/workflows/ci.yml` release packaging to include `Public/` and `Private/` directories and verify nested script entries inside the generated GitHub Release `.zip`.
+- Buffered `7z l -slt` entry parsing in `Invoke-SevenZipSinglePass` so `.7z` directory entries (where `Attributes = D` appears after `Size = 0`) are no longer miscounted as empty text files during fast `-ListOnly` scans.
+- Hardened TAR pre-inspection symlink detection in `Invoke-SevenZipSinglePass` to match 7-Zip's `Symbolic Link =` (with space) and POSIX `Mode = l...` fields before extraction.
+- Documented the modular `Public/` + `Private/` repository layout and contribution placement rules in `CONTRIBUTING.md`, and updated the recommended minimum 7-Zip version for native `.zst` support to `v24.07+`.
+
 ## [0.5.0] - 2026-12-24
 
 ### Added
