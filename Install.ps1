@@ -369,7 +369,7 @@ function Copy-PackageFilesToDirectory
         [string]$ActionLabel
     )
 
-    if ( $PSCmdlet.ShouldProcess($DestinationDirectory, $ActionLabel))
+    if ($PSCmdlet.ShouldProcess($DestinationDirectory, $ActionLabel))
     {
         if (Test-Path -LiteralPath $DestinationDirectory -PathType Container)
         {
@@ -583,8 +583,8 @@ function Sync-CliLauncherWithHighestRemainingVersion
 
     if ($needsSync)
     {
-        $actionLabel = "Synchronize CLI launcher to highest remaining version ($( $HighestVersionDirectory.FolderName ))"
-        if ( $PSCmdlet.ShouldProcess($CliBinDirectory, $actionLabel))
+        $actionLabel = "Synchronize CLI launcher to highest remaining version ($($HighestVersionDirectory.FolderName))"
+        if ($PSCmdlet.ShouldProcess($CliBinDirectory, $actionLabel))
         {
             Copy-PackageFilesToDirectory `
                 -SourceDirectory $HighestVersionDirectory.FullPath `
@@ -594,7 +594,7 @@ function Sync-CliLauncherWithHighestRemainingVersion
                 -ActionLabel $actionLabel `
                 -Confirm:$false `
                 -WhatIf:$false
-            Write-Host "Synchronized CLI launcher to highest remaining version ($( $HighestVersionDirectory.FolderName ))." -ForegroundColor Cyan
+            Write-Host "Synchronized CLI launcher to highest remaining version ($($HighestVersionDirectory.FolderName))." -ForegroundColor Cyan
         }
     }
 }

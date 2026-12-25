@@ -7,8 +7,7 @@ Thank you for your interest in contributing to **ArchiveLens**!
 - Windows 10 or Windows 11
 - Windows PowerShell 5.1 and PowerShell 7.4+
 - [Pester v5.5+](https://pester.dev/) for running automated tests
-- [7-Zip](https://www.7-zip.org/) (`7z.exe` v24.07+ recommended for native `.zst` support; required for testing `.rar`,
-  `.7z`, `.tar`, `.gz`, `.tgz`, `.bz2`, `.xz`, and `.zst` extraction)
+- [7-Zip](https://www.7-zip.org/) (`7z.exe` v24.07+ recommended for native `.zst` support; required for testing `.rar`, `.7z`, `.tar`, `.gz`, `.tgz`, `.bz2`, `.xz`, and `.zst` extraction)
 
 ## Project Layout
 
@@ -37,10 +36,8 @@ ArchiveLens/
     └── ArchiveLens.Tests.ps1 # Pester v5 automated test suite
 ```
 
-- Place **new user-facing cmdlets** in `Public/<Verb>-<Noun>.ps1` and declare them in both `ArchiveLens.psd1`
-  (`FunctionsToExport`) and `ArchiveLens.psm1` (`Export-ModuleMember`).
-- Place **internal helpers** in the appropriate domain file under `Private/`. Do not rely on `$PSScriptRoot` inside
-  `Public/` or `Private/` files to locate the module root—use `$script:ModuleRoot` instead.
+- Place **new user-facing cmdlets** in `Public/<Verb>-<Noun>.ps1` and declare them in both `ArchiveLens.psd1` (`FunctionsToExport`) and `ArchiveLens.psm1` (`Export-ModuleMember`).
+- Place **internal helpers** in the appropriate domain file under `Private/`. Do not rely on `$PSScriptRoot` inside `Public/` or `Private/` files to locate the module root—use `$script:ModuleRoot` instead.
 - Keep `Install.ps1` standalone so it can install or uninstall ArchiveLens without importing the module first.
 
 ## Testing Guidelines
@@ -50,13 +47,10 @@ ArchiveLens/
    ```powershell
    Invoke-Pester -Path .\Tests\ArchiveLens.Tests.ps1 -Output Detailed
    ```
-3. Maintain all `.ps1`, `.psm1`, and `.psd1` files (including nested files under `Public/` and `Private/`) with
-   `UTF-8 with BOM` encoding (as configured in `.editorconfig`) so Windows PowerShell 5.1 parses non-ASCII string
-   literals accurately.
+3. Maintain all `.ps1`, `.psm1`, and `.psd1` files (including nested files under `Public/` and `Private/`) with `UTF-8 with BOM` encoding (as configured in `.editorconfig`) so Windows PowerShell 5.1 parses non-ASCII string literals accurately.
 
 ## Pull Request Checklist
 
 - [ ] New features or archive behaviors include corresponding Pester v5 tests in `Tests/ArchiveLens.Tests.ps1`.
 - [ ] `ArchiveLens.psd1` and `CHANGELOG.md` are updated when adding user-facing changes.
-- [ ] Temporary directories created during extraction or testing are deterministically cleaned up in `finally` /
-  `AfterEach` blocks.
+- [ ] Temporary directories created during extraction or testing are deterministically cleaned up in `finally` / `AfterEach` blocks.

@@ -91,30 +91,18 @@ try
     $isJsonMode = $AsJson.IsPresent -or $isJsonExtension
     $isStdoutMode = $Stdout.IsPresent -or $isExplicitStdoutToken -or ($isJsonMode -and $ListOnly.IsPresent -and -not $SaveReport.IsPresent)
 
-    $invokeParams = @{ }
+    $invokeParams = @{}
     if (-not $isStdoutMode)
     {
         $invokeParams['PassThru'] = $true
     }
 
-    if ( $PSBoundParameters.ContainsKey('MaxFileSizeMB'))
-    {
-        $invokeParams['MaxFileSizeMB'] = $MaxFileSizeMB
-    }
-    if ( $PSBoundParameters.ContainsKey('MaxTotalSizeMB'))
-    {
-        $invokeParams['MaxTotalSizeMB'] = $MaxTotalSizeMB
-    }
-    if ( $PSBoundParameters.ContainsKey('MaxEntryCount'))
-    {
-        $invokeParams['MaxEntryCount'] = $MaxEntryCount
-    }
-    if ( $PSBoundParameters.ContainsKey('FallbackEncodingCodePage'))
-    {
-        $invokeParams['FallbackEncodingCodePage'] = $FallbackEncodingCodePage
-    }
+    if ($PSBoundParameters.ContainsKey('MaxFileSizeMB')) { $invokeParams['MaxFileSizeMB'] = $MaxFileSizeMB }
+    if ($PSBoundParameters.ContainsKey('MaxTotalSizeMB')) { $invokeParams['MaxTotalSizeMB'] = $MaxTotalSizeMB }
+    if ($PSBoundParameters.ContainsKey('MaxEntryCount')) { $invokeParams['MaxEntryCount'] = $MaxEntryCount }
+    if ($PSBoundParameters.ContainsKey('FallbackEncodingCodePage')) { $invokeParams['FallbackEncodingCodePage'] = $FallbackEncodingCodePage }
 
-    if ( $PSBoundParameters.ContainsKey('ArchivePath'))
+    if ($PSBoundParameters.ContainsKey('ArchivePath'))
     {
         $invokeParams['ArchivePath'] = $ArchivePath
     }
@@ -130,11 +118,11 @@ try
     {
         $invokeParams['Stdout'] = $true
     }
-    if ( $PSBoundParameters.ContainsKey('SevenZipPath'))
+    if ($PSBoundParameters.ContainsKey('SevenZipPath'))
     {
         $invokeParams['SevenZipPath'] = $SevenZipPath
     }
-    if ( $PSBoundParameters.ContainsKey('ExcludePattern'))
+    if ($PSBoundParameters.ContainsKey('ExcludePattern'))
     {
         $invokeParams['ExcludePattern'] = $ExcludePattern
     }
@@ -170,19 +158,19 @@ try
     {
         $invokeParams['EstimateTokens'] = $true
     }
-    if ( $PSBoundParameters.ContainsKey('TokenizerModel'))
+    if ($PSBoundParameters.ContainsKey('TokenizerModel'))
     {
         $invokeParams['TokenizerModel'] = $TokenizerModel
     }
-    if ( $PSBoundParameters.ContainsKey('Verbose'))
+    if ($PSBoundParameters.ContainsKey('Verbose'))
     {
         $invokeParams['Verbose'] = $PSBoundParameters['Verbose']
     }
-    if ( $PSBoundParameters.ContainsKey('WhatIf'))
+    if ($PSBoundParameters.ContainsKey('WhatIf'))
     {
         $invokeParams['WhatIf'] = $PSBoundParameters['WhatIf']
     }
-    if ( $PSBoundParameters.ContainsKey('Confirm'))
+    if ($PSBoundParameters.ContainsKey('Confirm'))
     {
         $invokeParams['Confirm'] = $PSBoundParameters['Confirm']
     }
@@ -203,14 +191,7 @@ try
         $invokeParams['WarningVariable'] = 'cmdWarnings'
 
         $stdoutPayload = Convert-ArchiveToText @invokeParams
-        $exitCode = if ($null -ne $global:LASTEXITCODE)
-        {
-            [int]$global:LASTEXITCODE
-        }
-        else
-        {
-            0
-        }
+        $exitCode = if ($null -ne $global:LASTEXITCODE) { [int]$global:LASTEXITCODE } else { 0 }
 
         if ($null -ne $cmdWarnings)
         {
@@ -231,14 +212,7 @@ try
 
     if ($null -ne $summary)
     {
-        $outputDisplay = if ( [string]::IsNullOrWhiteSpace($summary.OutputPath))
-        {
-            '(Console Only - Not Saved)'
-        }
-        else
-        {
-            $summary.OutputPath
-        }
+        $outputDisplay = if ([string]::IsNullOrWhiteSpace($summary.OutputPath)) { '(Console Only - Not Saved)' } else { $summary.OutputPath }
         Write-Host ("ArchiveLens v{0}: {1}" -f $summary.Version, $summary.Status)
         Write-Host ("Output Report : {0}" -f $outputDisplay)
         Write-Host ("Summary Counts: Discovered={0} | Included={1} | Skipped={2} | Excluded={3} | Failed={4}" -f `
@@ -256,6 +230,6 @@ try
 }
 catch
 {
-    [Console]::Error.WriteLine("ArchiveLens Fatal Error: $( $_.Exception.Message )")
+    [Console]::Error.WriteLine("ArchiveLens Fatal Error: $($_.Exception.Message)")
     exit 1
 }

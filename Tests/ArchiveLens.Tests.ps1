@@ -11,10 +11,8 @@ $discovery7z = Find-SevenZipExecutable
 $Skip7z = [string]::IsNullOrWhiteSpace($discovery7z)
 $SkipZst = $true
 
-if (-not $Skip7z)
-{
-    if ((& $discovery7z i 2>&1 | Out-String) -match '(?i)\bzst\b')
-    {
+if (-not $Skip7z) {
+    if ((& $discovery7z i 2>&1 | Out-String) -match '(?i)\bzst\b') {
         $SkipZst = $false
     }
 }
@@ -126,9 +124,7 @@ BeforeAll {
         [Array]::Copy($zeroOctal11, 0, $header, 136, $zeroOctal11.Length)
 
         # Checksum placeholder (8 ASCII spaces at offset 148..155)
-        for ($i = 148; $i -lt 156; $i++) {
-            $header[$i] = 0x20
-        }
+        for ($i = 148; $i -lt 156; $i++) { $header[$i] = 0x20 }
 
         # Typeflag '2' (POSIX symbolic link)
         $header[156] = [byte][char]'2'
@@ -141,9 +137,7 @@ BeforeAll {
         [Array]::Copy($ustarBytes, 0, $header, 257, $ustarBytes.Length)
 
         $sum = 0
-        for ($i = 0; $i -lt 512; $i++) {
-            $sum += [int]$header[$i]
-        }
+        for ($i = 0; $i -lt 512; $i++) { $sum += [int]$header[$i] }
         $chkBytes = $ascii.GetBytes(([Convert]::ToString($sum, 8)).PadLeft(6, '0'))
         [Array]::Copy($chkBytes, 0, $header, 148, 6)
         $header[154] = 0x00
@@ -517,7 +511,7 @@ Describe 'ArchiveLens Core Functionality' {
             $outPath = Join-Path $script:WorkDir 'StreamData.log.txt'
             $utf8 = [System.Text.UTF8Encoding]::new($false)
 
-            [System.IO.File]::WriteAllBytes($rawFile,$utf8.GetBytes("headerless stream data"))
+            [System.IO.File]::WriteAllBytes($rawFile, $utf8.GetBytes("headerless stream data"))
             & $script:SevenZipExe a -txz -bd -y -- $xzPath $rawFile | Out-Null
             Remove-Item -LiteralPath $rawFile -Force
 
@@ -565,7 +559,7 @@ Describe 'ArchiveLens Core Functionality' {
             # Block Content
             $zstStream.Write($tarBytes, 0, $L)
 
-            [System.IO.File]::WriteAllBytes($tarZstPath,$zstStream.ToArray())
+            [System.IO.File]::WriteAllBytes($tarZstPath, $zstStream.ToArray())
             $zstStream.Dispose()
 
             # 3. Test extraction
@@ -1239,8 +1233,8 @@ Describe 'ArchiveLens Core Functionality' {
                     $proc.WaitForExit()
                     return [PSCustomObject]@{
                         ExitCode = $proc.ExitCode
-                        StdOut = $outTask.GetAwaiter().GetResult()
-                        StdErr = $errTask.GetAwaiter().GetResult()
+                        StdOut   = $outTask.GetAwaiter().GetResult()
+                        StdErr   = $errTask.GetAwaiter().GetResult()
                     }
                 }
                 finally
@@ -1505,7 +1499,7 @@ Describe 'ArchiveLens Core Functionality' {
                 @{ Path = '04_cjk.txt'; Bytes = $utf8.GetBytes($cjkText) }
             )
 
-            $resultsByProfile = @{ }
+            $resultsByProfile = @{}
             foreach ($profile in @('heuristic', 'cl100k_base', 'o200k_base', 'claude'))
             {
                 $jsonStr = Convert-ArchiveToText -ArchivePath $zipPath -AsJson -Stdout -EstimateTokens -TokenizerModel $profile
@@ -1520,11 +1514,8 @@ Describe 'ArchiveLens Core Functionality' {
             $repeatJson.summary.estimatedContentTokens | Should -Be $resultsByProfile['o200k_base'].summary.estimatedContentTokens
 
             # Verify higher token density for code and non-Latin scripts relative to plain English prose
-            $heurFiles = @{ }
-            foreach ($f in $resultsByProfile['heuristic'].files)
-            {
-                $heurFiles[$f.relativePath] = $f.estimatedTokens
-            }
+            $heurFiles = @{}
+            foreach ($f in $resultsByProfile['heuristic'].files) { $heurFiles[$f.relativePath] = $f.estimatedTokens }
             $heurFiles['02_code.js'] | Should -BeGreaterThan $heurFiles['01_english.txt']
             $heurFiles['03_persian.txt'] | Should -BeGreaterThan $heurFiles['01_english.txt']
             $heurFiles['04_cjk.txt'] | Should -BeGreaterThan $heurFiles['01_english.txt']
@@ -1669,8 +1660,8 @@ Describe 'ArchiveLens Core Functionality' {
                     $proc.WaitForExit()
                     return [PSCustomObject]@{
                         ExitCode = $proc.ExitCode
-                        StdOut = $outTask.GetAwaiter().GetResult()
-                        StdErr = $errTask.GetAwaiter().GetResult()
+                        StdOut   = $outTask.GetAwaiter().GetResult()
+                        StdErr   = $errTask.GetAwaiter().GetResult()
                     }
                 }
                 finally

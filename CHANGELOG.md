@@ -8,101 +8,51 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [0.6.0] - 2026-12-25
 
 ### Added
-
-- Token & Context Budget Estimator (`-EstimateTokens`) with calibrated heuristic profiles via `-TokenizerModel`
-  (`heuristic`, `cl100k_base`, `o200k_base`, `claude`) to evaluate per-file, total content, and full-report LLM token
-  consumption.
-- High-performance estimation engine in `Private/TokenEstimator.ps1` using a lazy, once-per-session C# 5.0-compatible
-  static helper (zero startup cost when `-EstimateTokens` is not used, zero external dependencies, and automatic pure
-  `.NET` UTF-8 fallback if dynamic compilation is restricted) calibrated for ASCII prose/code syntax and multilingual
-  scripts (Persian/Arabic, CJK, Cyrillic, Latin-Extended, and emoji/surrogate pairs).
-- Zero-duplicate-I/O integration computing per-file token counts directly from in-memory decoded text during Pass 2 (or
-  Pass 1 during `-ListOnly -DeepScan`) while preserving O (1) memory disk streaming for large reports.
-- Extended Text report output when `-EstimateTokens` is active: adds `Tokenizer Profile`, `Estimated Tokens (Content)`,
-  and `Estimated Tokens (Report)` to Section A, a `Tokens` column (`~<N>` / `-`) to Section B, and `Tokens= ~<Y>` to
-  Section D file metadata headers (leaving default runs without `-EstimateTokens` byte-for-byte unchanged).
-- Extended JSON report output (`schemaVersion: "1.1.0"` when `-EstimateTokens` is active; `"1.0.0"` unchanged by
-  default) adding `summary.tokenizerModel`, `summary.tokenEstimationMethod`, `summary.estimatedContentTokens`,
-  `summary.estimatedTotalTokens`, `inventory[].estimatedTokens`, and `files[].estimatedTokens`.
-- Seamless `-ListOnly` composition: `-ListOnly -DeepScan -EstimateTokens` computes decoded content estimates without
-  embedding contents, while fast `-ListOnly -EstimateTokens` approximates tokens from `SizeBytes` without disk
-  extraction and labels estimates as size-based.
-- Added `TokenizerModel`, `EstimatedContentTokens`, and `EstimatedTotalTokens` properties to `-PassThru` summary objects
-  (`$null` when `-EstimateTokens` is omitted) and a `Token Estimate:` banner line in non-`-Stdout` CLI runs
-  (`ArchiveToText.ps1`).
-- Emits a warning (routed to `stderr` in `-Stdout` CLI mode) when `-TokenizerModel` is explicitly supplied without
-  `-EstimateTokens`.
+- Token & Context Budget Estimator (`-EstimateTokens`) with calibrated heuristic profiles via `-TokenizerModel` (`heuristic`, `cl100k_base`, `o200k_base`, `claude`) to evaluate per-file, total content, and full-report LLM token consumption.
+- High-performance estimation engine in `Private/TokenEstimator.ps1` using a lazy, once-per-session C# 5.0-compatible static helper (zero startup cost when `-EstimateTokens` is not used, zero external dependencies, and automatic pure `.NET` UTF-8 fallback if dynamic compilation is restricted) calibrated for ASCII prose/code syntax and multilingual scripts (Persian/Arabic, CJK, Cyrillic, Latin-Extended, and emoji/surrogate pairs).
+- Zero-duplicate-I/O integration computing per-file token counts directly from in-memory decoded text during Pass 2 (or Pass 1 during `-ListOnly -DeepScan`) while preserving O(1) memory disk streaming for large reports.
+- Extended Text report output when `-EstimateTokens` is active: adds `Tokenizer Profile`, `Estimated Tokens (Content)`, and `Estimated Tokens (Report)` to Section A, a `Tokens` column (`~<N>` / `-`) to Section B, and `Tokens= ~<Y>` to Section D file metadata headers (leaving default runs without `-EstimateTokens` byte-for-byte unchanged).
+- Extended JSON report output (`schemaVersion: "1.1.0"` when `-EstimateTokens` is active; `"1.0.0"` unchanged by default) adding `summary.tokenizerModel`, `summary.tokenEstimationMethod`, `summary.estimatedContentTokens`, `summary.estimatedTotalTokens`, `inventory[].estimatedTokens`, and `files[].estimatedTokens`.
+- Seamless `-ListOnly` composition: `-ListOnly -DeepScan -EstimateTokens` computes decoded content estimates without embedding contents, while fast `-ListOnly -EstimateTokens` approximates tokens from `SizeBytes` without disk extraction and labels estimates as size-based.
+- Added `TokenizerModel`, `EstimatedContentTokens`, and `EstimatedTotalTokens` properties to `-PassThru` summary objects (`$null` when `-EstimateTokens` is omitted) and a `Token Estimate:` banner line in non-`-Stdout` CLI runs (`ArchiveToText.ps1`).
+- Emits a warning (routed to `stderr` in `-Stdout` CLI mode) when `-TokenizerModel` is explicitly supplied without `-EstimateTokens`.
 
 ## [0.5.1] - 2026-12-25
 
 ### Changed & Fixed
-
-- Refactored the monolithic `ArchiveLens.psm1` into the standard PowerShell modular layout (`Public/`
-  one-cmdlet-per-file + domain-grouped `Private/` helpers + thin deterministic `ArchiveLens.psm1` loader) with zero
-  behavioral regressions.
-- Made `ArchiveLens.psd1` the single source of truth for `$script:ModuleVersion` at module load time and removed the
-  unused private `Expand-RarArchiveSafely` wrapper.
-- Updated `Install.ps1` and `Private/LifecycleHelpers.ps1` to install and synchronize `Public/` and `Private/`
-  directories alongside root files, with full backward compatibility when coexisting with or rolling back to legacy flat
-  releases (`0.1.0`–`0.5.0`).
-- Fixed a destination-cleanup bug (`Remove-Item -LiteralPath "$dir\*"`) in both `Install.ps1` and CLI synchronization so
-  upgrades and downgrades cleanly remove stale files and subdirectories instead of leaving leftover `Public/` or
-  `Private/` folders in `bin\`.
-- Updated `.github/workflows/ci.yml` release packaging to include `Public/` and `Private/` directories and verify nested
-  script entries inside the generated GitHub Release `.zip`.
-- Buffered `7z l -slt` entry parsing in `Invoke-SevenZipSinglePass` so `.7z` directory entries (where `Attributes = D`
-  appears after `Size = 0`) are no longer miscounted as empty text files during fast `-ListOnly` scans.
-- Hardened TAR pre-inspection symlink detection in `Invoke-SevenZipSinglePass` to match 7-Zip's `Symbolic Link =` (with
-  space) and POSIX `Mode = l...` fields before extraction.
-- Documented the modular `Public/` + `Private/` repository layout and contribution placement rules in `CONTRIBUTING.md`,
-  and updated the recommended minimum 7-Zip version for native `.zst` support to `v24.07+`.
+- Refactored the monolithic `ArchiveLens.psm1` into the standard PowerShell modular layout (`Public/` one-cmdlet-per-file + domain-grouped `Private/` helpers + thin deterministic `ArchiveLens.psm1` loader) with zero behavioral regressions.
+- Made `ArchiveLens.psd1` the single source of truth for `$script:ModuleVersion` at module load time and removed the unused private `Expand-RarArchiveSafely` wrapper.
+- Updated `Install.ps1` and `Private/LifecycleHelpers.ps1` to install and synchronize `Public/` and `Private/` directories alongside root files, with full backward compatibility when coexisting with or rolling back to legacy flat releases (`0.1.0`–`0.5.0`).
+- Fixed a destination-cleanup bug (`Remove-Item -LiteralPath "$dir\*"`) in both `Install.ps1` and CLI synchronization so upgrades and downgrades cleanly remove stale files and subdirectories instead of leaving leftover `Public/` or `Private/` folders in `bin\`.
+- Updated `.github/workflows/ci.yml` release packaging to include `Public/` and `Private/` directories and verify nested script entries inside the generated GitHub Release `.zip`.
+- Buffered `7z l -slt` entry parsing in `Invoke-SevenZipSinglePass` so `.7z` directory entries (where `Attributes = D` appears after `Size = 0`) are no longer miscounted as empty text files during fast `-ListOnly` scans.
+- Hardened TAR pre-inspection symlink detection in `Invoke-SevenZipSinglePass` to match 7-Zip's `Symbolic Link =` (with space) and POSIX `Mode = l...` fields before extraction.
+- Documented the modular `Public/` + `Private/` repository layout and contribution placement rules in `CONTRIBUTING.md`, and updated the recommended minimum 7-Zip version for native `.zst` support to `v24.07+`.
 
 ## [0.5.0] - 2026-12-24
 
 ### Added
-
-- Structured JSON Output (`-AsJson`) for automated pipelines, external tools, and CI/CD inspection, formatted with
-  deterministic key ordering, UTF-8 (no BOM) encoding, LF line endings, and RFC 8259 compliant escaping
-  (`schemaVersion: "1.0.0"`).
-- Universal stdout streaming switch (`-Stdout`) across full text reports, `-ListOnly` text inventories, and JSON
-  reports—working identically in Windows PowerShell 5.1, PowerShell 7+, and Windows CMD without disk writes or summary
-  banner pollution (with `-OutputPath -` and `-OutputPath $null` retained as compatibility aliases).
+- Structured JSON Output (`-AsJson`) for automated pipelines, external tools, and CI/CD inspection, formatted with deterministic key ordering, UTF-8 (no BOM) encoding, LF line endings, and RFC 8259 compliant escaping (`schemaVersion: "1.0.0"`).
+- Universal stdout streaming switch (`-Stdout`) across full text reports, `-ListOnly` text inventories, and JSON reports—working identically in Windows PowerShell 5.1, PowerShell 7+, and Windows CMD without disk writes or summary banner pollution (with `-OutputPath -` and `-OutputPath $null` retained as compatibility aliases).
 - Automatic JSON mode detection whenever `-OutputPath` ends with `.json` (even if `-AsJson` is omitted).
-- Smart default `.json` output naming (`<BaseName>.json`, stripping compound `.tar.*` suffixes) when `-AsJson` is
-  supplied without `-OutputPath`.
-- Seamless `-ListOnly -AsJson` composition: omits the `"files"` array and streams JSON metadata, summary, and inventory
-  directly to stdout by default, or writes atomically to disk when combined with `-SaveReport`.
+- Smart default `.json` output naming (`<BaseName>.json`, stripping compound `.tar.*` suffixes) when `-AsJson` is supplied without `-OutputPath`.
+- Seamless `-ListOnly -AsJson` composition: omits the `"files"` array and streams JSON metadata, summary, and inventory directly to stdout by default, or writes atomically to disk when combined with `-SaveReport`.
 - Added `OutputFormat` (`Text` or `JSON`) property to `-PassThru` summary objects.
 
 ### Changed & Fixed
-
-- Extracted shared metadata exclusion rules (`Get-FileMetadataExclusion`), Pass 2 file verification
-  (`Read-VerifiedEntryContent`), JSON serialization (`ConvertTo-ArchiveLensJsonReport`), and text report rendering
-  (`Write-ArchiveLensTextReport`) into dedicated private helpers to eliminate code duplication between full extraction
-  and `-ListOnly` modes.
-- Removed a stray trailing backtick in `ArchiveToText.ps1` and displayed `(Console Only - Not Saved)` when `-ListOnly`
-  runs without `-SaveReport`.
-- Avoided creating an unused temporary extraction directory when `-ListOnly` runs without `-DeepScan` on compressed
-  stream formats.
+- Extracted shared metadata exclusion rules (`Get-FileMetadataExclusion`), Pass 2 file verification (`Read-VerifiedEntryContent`), JSON serialization (`ConvertTo-ArchiveLensJsonReport`), and text report rendering (`Write-ArchiveLensTextReport`) into dedicated private helpers to eliminate code duplication between full extraction and `-ListOnly` modes.
+- Removed a stray trailing backtick in `ArchiveToText.ps1` and displayed `(Console Only - Not Saved)` when `-ListOnly` runs without `-SaveReport`.
+- Avoided creating an unused temporary extraction directory when `-ListOnly` runs without `-DeepScan` on compressed stream formats.
 
 ## [0.4.0] - 2026-11-26
 
 ### Added
-
-- Fast Inventory / Dry-Run Mode (`-ListOnly`). Scans and inspects archives directly to console output without extracting
-  file contents into the final report.
-- Deep Classification Modifier (`-DeepScan`). When combined with `-ListOnly`, temporarily extracts the archive to run
-  strict byte-level magic signature and encoding checks without dumping text contents into the final output.
-- Parameter `-SaveReport` to complement `-ListOnly`, enabling disk file generation of the structural report without full
-  content embedding.
-- Internal optimization: ZIP entries are inspected purely via `[System.IO.Compression.ZipArchive]::OpenRead()` and 7-Zip
-  processing utilizes `l -slt` strictly for pre-pass metadata checks.
-    - *Note on Footprint:* For direct containers (`.zip`, `.rar`, `.7z`, `.tar`), a standard `-ListOnly` avoids the file
-      system entirely. Compound streams (like `.tar.gz`) still require a temporary outer-layer extraction to safely
-      inspect the inner `.tar` payload.
-    - *Note on Classification:* Because standard dry-runs avoid disk extraction, files are marked as `Unverified` and
-      classified using surface-level extension heuristics. Use `-ListOnly -DeepScan` to guarantee exact UTF encoding and
-      disguised binary detection.
+- Fast Inventory / Dry-Run Mode (`-ListOnly`). Scans and inspects archives directly to console output without extracting file contents into the final report.
+- Deep Classification Modifier (`-DeepScan`). When combined with `-ListOnly`, temporarily extracts the archive to run strict byte-level magic signature and encoding checks without dumping text contents into the final output.
+- Parameter `-SaveReport` to complement `-ListOnly`, enabling disk file generation of the structural report without full content embedding.
+- Internal optimization: ZIP entries are inspected purely via `[System.IO.Compression.ZipArchive]::OpenRead()` and 7-Zip processing utilizes `l -slt` strictly for pre-pass metadata checks.
+    - *Note on Footprint:* For direct containers (`.zip`, `.rar`, `.7z`, `.tar`), a standard `-ListOnly` avoids the file system entirely. Compound streams (like `.tar.gz`) still require a temporary outer-layer extraction to safely inspect the inner `.tar` payload.
+    - *Note on Classification:* Because standard dry-runs avoid disk extraction, files are marked as `Unverified` and classified using surface-level extension heuristics. Use `-ListOnly -DeepScan` to guarantee exact UTF encoding and disguised binary detection.
 
 ## [0.3.0] - 2026-10-22
 
@@ -129,16 +79,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
-- Support for seven additional archive and compressed stream formats via 7-Zip (`7z.exe`): `.7z`, `.tar`, `.gz`, `.tgz`,
-  `.bz2`, `.xz`, and `.zst`.
-- Automatic two-stage extraction and pre-inspection for compound TAR archives (`.tar.gz`, `.tgz`, `.tar.bz2`, `.tar.xz`,
-  `.tar.zst`, as well as any `.gz`/`.bz2`/`.xz`/`.zst` stream whose inner payload carries a POSIX `ustar` header).
-- Smart default output path resolution (`Get-ArchiveDefaultOutputPath`) that strips full compound `.tar.*` suffixes
-  (e.g., `Project.tar.gz` -> `Project.txt`).
-- Post-extraction disk size and entry count verification in `Invoke-SevenZipSinglePass` to guard against compressed
-  stream formats that omit uncompressed length metadata in headers.
-- Magic binary signatures in `Test-MagicBinarySignature` for 7-Zip (`7z`), XZ (`FD 37 7A 58 5A 00`), Zstandard
-  (`28 B5 2F FD`), BZip2 (`BZh`), and POSIX TAR (`ustar`).
+- Support for seven additional archive and compressed stream formats via 7-Zip (`7z.exe`): `.7z`, `.tar`, `.gz`, `.tgz`, `.bz2`, `.xz`, and `.zst`.
+- Automatic two-stage extraction and pre-inspection for compound TAR archives (`.tar.gz`, `.tgz`, `.tar.bz2`, `.tar.xz`, `.tar.zst`, as well as any `.gz`/`.bz2`/`.xz`/`.zst` stream whose inner payload carries a POSIX `ustar` header).
+- Smart default output path resolution (`Get-ArchiveDefaultOutputPath`) that strips full compound `.tar.*` suffixes (e.g., `Project.tar.gz` -> `Project.txt`).
+- Post-extraction disk size and entry count verification in `Invoke-SevenZipSinglePass` to guard against compressed stream formats that omit uncompressed length metadata in headers.
+- Magic binary signatures in `Test-MagicBinarySignature` for 7-Zip (`7z`), XZ (`FD 37 7A 58 5A 00`), Zstandard (`28 B5 2F FD`), BZip2 (`BZh`), and POSIX TAR (`ustar`).
 
 ## [0.1.0] - 2026-10-20
 

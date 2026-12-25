@@ -1,8 +1,7 @@
 # ArchiveLens
 
 **ArchiveLens** (`Convert-ArchiveToText` / `ArchiveToText`) is a security-conscious Windows command-line utility and
-PowerShell module that inspects `.zip`, `.rar`, `.7z`, `.tar`, `.gz`, `.tgz`, `.bz2`, `.xz`, and `.zst` archives
-(including
+PowerShell module that inspects `.zip`, `.rar`, `.7z`, `.tar`, `.gz`, `.tgz`, `.bz2`, `.xz`, and `.zst` archives (including
 compound `.tar.gz`, `.tar.bz2`, `.tar.xz`, and `.tar.zst` bundles) and consolidates their file inventory, diagnostics,
 optional LLM token estimates, and readable text contents into a single, deterministic UTF-8 `.txt` or structured `.json`
 report.
@@ -41,8 +40,7 @@ JSON) that immediately shows:
 - **Comprehensive Archive & Stream Support:**
     - `.zip`: Native `.NET` streaming inspection (`System.IO.Compression`).
     - `.rar`, `.7z`, `.tar`: Automated **7-Zip (`7z.exe`)** container inspection and extraction.
-    - `.gz`, `.tgz`, `.bz2`, `.xz`, `.zst`: Automated single-stream decompression **and** automatic two-stage TAR
-      extraction
+    - `.gz`, `.tgz`, `.bz2`, `.xz`, `.zst`: Automated single-stream decompression **and** automatic two-stage TAR extraction
       for `.tar.gz`, `.tar.bz2`, `.tar.xz`, `.tar.zst`, and `.tgz` archives.
 - **Unicode & Multilingual Accuracy:** Strict BOM and byte-stream validation supporting UTF-8 (with/without BOM), UTF-16
   LE/BE, UTF-32 LE/BE, and configurable legacy fallback code pages—preserving Persian (فارسی), Arabic (العربية),
@@ -65,16 +63,14 @@ JSON) that immediately shows:
 - **Dependencies:**
     - `.zip` archives: Zero external dependencies (uses built-in `.NET` `System.IO.Compression`).
     - `.rar`, `.7z`, `.tar`, `.gz`, `.tgz`, `.bz2`, `.xz`, `.zst` archives: Requires **[7-Zip](https://www.7-zip.org/)**
-      (`7z.exe`, v24.07+ recommended for native `.zst` support) installed in a standard directory
-      (`C:\Program Files\7-Zip`),
+      (`7z.exe`, v24.07+ recommended for native `.zst` support) installed in a standard directory (`C:\Program Files\7-Zip`),
       registered in the Windows Registry, on your `PATH`, or supplied via `-SevenZipPath`.
 
 ---
 
 ## Installation
 
-ArchiveLens installs per-user with **side-by-side semantic versioning** and **does not require Administrator
-privileges**.
+ArchiveLens installs per-user with **side-by-side semantic versioning** and **does not require Administrator privileges**.
 
 Clone or download this repository and open **PowerShell** in the project folder:
 
@@ -90,19 +86,13 @@ Clone or download this repository and open **PowerShell** in the project folder:
 ```
 
 This script:
-
-1. Copies the `ArchiveLens` module to versioned subdirectories under your user PowerShell module directories for both
-   **PowerShell 7** (`Documents\PowerShell\Modules\ArchiveLens\0.6.0`) and **Windows PowerShell 5.1**
-   (`Documents\WindowsPowerShell\Modules\ArchiveLens\0.6.0`).
-2. Installs the command-line wrapper (`ArchiveToText.cmd` and runtime scripts) to
-   `%LOCALAPPDATA%\Programs\ArchiveLens\bin`.
+1. Copies the `ArchiveLens` module to versioned subdirectories under your user PowerShell module directories for both **PowerShell 7** (`Documents\PowerShell\Modules\ArchiveLens\0.6.0`) and **Windows PowerShell 5.1** (`Documents\WindowsPowerShell\Modules\ArchiveLens\0.6.0`).
+2. Installs the command-line wrapper (`ArchiveToText.cmd` and runtime scripts) to `%LOCALAPPDATA%\Programs\ArchiveLens\bin`.
 3. Adds `%LOCALAPPDATA%\Programs\ArchiveLens\bin` to your user `PATH` (when `-AddToPath` is specified).
 
 ### Uninstallation
 
-Once installed, you do **not** need to keep the downloaded release folder to uninstall or manage versions. You can run
-the built-in `Uninstall-ArchiveLens` cmdlet from any PowerShell window (or use `.\Install.ps1 -Uninstall` from the
-repository folder).
+Once installed, you do **not** need to keep the downloaded release folder to uninstall or manage versions. You can run the built-in `Uninstall-ArchiveLens` cmdlet from any PowerShell window (or use `.\Install.ps1 -Uninstall` from the repository folder).
 
 All version parameters accept strings with or without a leading `v`/`V` prefix (e.g., `0.5.1` or `v0.5.1`):
 
@@ -122,8 +112,7 @@ Uninstall-ArchiveLens -RemoveOlderThanOrEqualTo v0.5.1
 
 *(Note: All flags above are also supported on `.\Install.ps1 -Uninstall`.)*
 
-If a targeted uninstallation leaves zero versions of `ArchiveLens` on the system, `Uninstall-ArchiveLens` (and
-`Install.ps1 -Uninstall`) automatically cleans up the shared CLI launcher and User `PATH` entry.
+If a targeted uninstallation leaves zero versions of `ArchiveLens` on the system, `Uninstall-ArchiveLens` (and `Install.ps1 -Uninstall`) automatically cleans up the shared CLI launcher and User `PATH` entry.
 
 ---
 
@@ -198,28 +187,28 @@ ArchiveToText "C:\Projects\MyRepo.zip" -ListOnly -AsJson | jq ".inventory[] | se
 
 ## Parameters
 
-| Parameter                   | Type       | Default                     | Description                                                                                                                                                  |
-|:----------------------------|:-----------|:----------------------------|:-------------------------------------------------------------------------------------------------------------------------------------------------------------|
-| `-ArchivePath`              | `string`   | *(Prompted)*                | Path to input archive (`.zip`, `.rar`, `.7z`, `.tar`, `.gz`, `.tgz`, `.bz2`, `.xz`, `.zst`).                                                                 |
+| Parameter                   | Type       | Default                     | Description                                                                                                                                                   |
+|:----------------------------|:-----------|:----------------------------|:--------------------------------------------------------------------------------------------------------------------------------------------------------------|
+| `-ArchivePath`              | `string`   | *(Prompted)*                | Path to input archive (`.zip`, `.rar`, `.7z`, `.tar`, `.gz`, `.tgz`, `.bz2`, `.xz`, `.zst`).                                                                  |
 | `-OutputPath`               | `string`   | `<BaseName>.txt` or `.json` | Destination path (strips `.tar.*` suffixes automatically). Ending with `.json` auto-enables JSON mode. Accepts `-` or `$null` as a `-Stdout` alias.          |
-| `-AsJson`                   | `switch`   | `$false`                    | Emits structured UTF-8 (no BOM) JSON instead of the text report. Defaults output extension to `.json`.                                                       |
-| `-Stdout`                   | `switch`   | `$false`                    | Streams the report (text, JSON, or `-ListOnly`) directly to `stdout` without writing a file to disk.                                                         |
-| `-SevenZipPath`             | `string`   | Auto-detected               | Explicit path to `7z.exe` for non-ZIP formats.                                                                                                               |
-| `-IncludeGit`               | `switch`   | `$false`                    | Includes files inside `.git/` directories (excluded by default).                                                                                             |
-| `-ExcludeSensitive`         | `switch`   | `$false`                    | Excludes common credential files (`.env*`, `*.pem`, `*.key`, `id_rsa*`, `*.pfx`, `*.kdbx`, etc.).                                                            |
-| `-ExcludePattern`           | `string[]` | `@()`                       | Wildcard patterns (e.g., `'*.min.js'`, `'node_modules/*'`) to exclude.                                                                                       |
-| `-MaxFileSizeMB`            | `int`      | `10`                        | Maximum size (MB) for an individual file to be decoded as text (`1`–`500`).                                                                                  |
-| `-MaxTotalSizeMB`           | `int`      | `250`                       | Maximum cumulative uncompressed archive size (MB) allowed (`1`–`10000`).                                                                                     |
-| `-MaxEntryCount`            | `int`      | `10000`                     | Maximum archive entries allowed before aborting extraction (`1`–`500000`).                                                                                   |
-| `-FallbackEncodingCodePage` | `int`      | `1252`                      | Fallback code page when strict UTF-8 fails (e.g., `1256` for Persian/Arabic; `0` to disable).                                                                |
-| `-ListOnly`                 | `switch`   | `$false`                    | Scans archive without extracting file contents (prints Sections A, B, C, E to console or `-Stdout` in text mode, or emits JSON without `"files"` to stdout). |
-| `-DeepScan`                 | `switch`   | `$false`                    | Modifies `-ListOnly` to perform a temporary extraction for precise, byte-level file classification (and decoded token estimation with `-EstimateTokens`).    |
-| `-SaveReport`               | `switch`   | `$false`                    | When used with `-ListOnly`, writes the inventory report (text or JSON) to `-OutputPath`.                                                                     |
-| `-EstimateTokens`           | `switch`   | `$false`                    | Adds approximate per-file, content, and full-report LLM token estimates to Text/JSON reports and `-PassThru` objects.                                        |
-| `-TokenizerModel`           | `string`   | `heuristic`                 | Calibration profile for `-EstimateTokens`: `heuristic`, `cl100k_base`, `o200k_base`, or `claude`. Fast heuristic profiles, not exact BPE vocabularies.       |
-| `-NoInteractive`            | `switch`   | `$false`                    | Disables interactive `Read-Host` prompts when `-ArchivePath` is omitted.                                                                                     |
-| `-PassThru`                 | `switch`   | `$false`                    | Emits a `PSCustomObject` with run counts, timestamps, output format, optional token metrics, status, and exit code.                                          |
-| `-Force`                    | `switch`   | `$false`                    | Overwrites `-OutputPath` if the file already exists.                                                                                                         |
+| `-AsJson`                   | `switch`   | `$false`                    | Emits structured UTF-8 (no BOM) JSON instead of the text report. Defaults output extension to `.json`.                                                        |
+| `-Stdout`                   | `switch`   | `$false`                    | Streams the report (text, JSON, or `-ListOnly`) directly to `stdout` without writing a file to disk.                                                          |
+| `-SevenZipPath`             | `string`   | Auto-detected               | Explicit path to `7z.exe` for non-ZIP formats.                                                                                                                |
+| `-IncludeGit`               | `switch`   | `$false`                    | Includes files inside `.git/` directories (excluded by default).                                                                                              |
+| `-ExcludeSensitive`         | `switch`   | `$false`                    | Excludes common credential files (`.env*`, `*.pem`, `*.key`, `id_rsa*`, `*.pfx`, `*.kdbx`, etc.).                                                             |
+| `-ExcludePattern`           | `string[]` | `@()`                       | Wildcard patterns (e.g., `'*.min.js'`, `'node_modules/*'`) to exclude.                                                                                        |
+| `-MaxFileSizeMB`            | `int`      | `10`                        | Maximum size (MB) for an individual file to be decoded as text (`1`–`500`).                                                                                   |
+| `-MaxTotalSizeMB`           | `int`      | `250`                       | Maximum cumulative uncompressed archive size (MB) allowed (`1`–`10000`).                                                                                      |
+| `-MaxEntryCount`            | `int`      | `10000`                     | Maximum archive entries allowed before aborting extraction (`1`–`500000`).                                                                                    |
+| `-FallbackEncodingCodePage` | `int`      | `1252`                      | Fallback code page when strict UTF-8 fails (e.g., `1256` for Persian/Arabic; `0` to disable).                                                                 |
+| `-ListOnly`                 | `switch`   | `$false`                    | Scans archive without extracting file contents (prints Sections A, B, C, E to console or `-Stdout` in text mode, or emits JSON without `"files"` to stdout).  |
+| `-DeepScan`                 | `switch`   | `$false`                    | Modifies `-ListOnly` to perform a temporary extraction for precise, byte-level file classification (and decoded token estimation with `-EstimateTokens`).     |
+| `-SaveReport`               | `switch`   | `$false`                    | When used with `-ListOnly`, writes the inventory report (text or JSON) to `-OutputPath`.                                                                      |
+| `-EstimateTokens`           | `switch`   | `$false`                    | Adds approximate per-file, content, and full-report LLM token estimates to Text/JSON reports and `-PassThru` objects.                                         |
+| `-TokenizerModel`           | `string`   | `heuristic`                 | Calibration profile for `-EstimateTokens`: `heuristic`, `cl100k_base`, `o200k_base`, or `claude`. Fast heuristic profiles, not exact BPE vocabularies.        |
+| `-NoInteractive`            | `switch`   | `$false`                    | Disables interactive `Read-Host` prompts when `-ArchivePath` is omitted.                                                                                      |
+| `-PassThru`                 | `switch`   | `$false`                    | Emits a `PSCustomObject` with run counts, timestamps, output format, optional token metrics, status, and exit code.                                           |
+| `-Force`                    | `switch`   | `$false`                    | Overwrites `-OutputPath` if the file already exists.                                                                                                          |
 
 > **Note on Token Estimates:** `-TokenizerModel` selects fast, deterministic **heuristic calibration profiles**—not
 > exact BPE vocabularies (`tiktoken` / SentencePiece). Estimates account for ASCII prose vs. code punctuation/identifier
@@ -233,27 +222,16 @@ ArchiveToText "C:\Projects\MyRepo.zip" -ListOnly -AsJson | jq ".inventory[] | se
 
 ### Text Report Format (Default)
 
-Every generated text report is encoded in **UTF-8 (no BOM)** with normalized LF (`\n`) line endings and contains five
-sections:
-
-1. **Section A — Report Header and Summary:** Archive metadata, UTC timestamps, file counts, total bytes scanned, and
-   overall status. When `-EstimateTokens` is active, also includes `Tokenizer Profile`, `Estimated Tokens (Content)`,
-   and `Estimated Tokens (Report)`.
-2. **Section B — Complete File Inventory:** Deterministically sorted table of every file (`[Text]`, `[Skipped]`,
-   `[Excluded]`, or `[Failed]`), byte size, optional `Tokens` column (`~<N>` for text files, `-` for non-text when
-   `-EstimateTokens` is active), detected encoding, and classification reason.
+Every generated text report is encoded in **UTF-8 (no BOM)** with normalized LF (`\n`) line endings and contains five sections:
+1. **Section A — Report Header and Summary:** Archive metadata, UTC timestamps, file counts, total bytes scanned, and overall status. When `-EstimateTokens` is active, also includes `Tokenizer Profile`, `Estimated Tokens (Content)`, and `Estimated Tokens (Report)`.
+2. **Section B — Complete File Inventory:** Deterministically sorted table of every file (`[Text]`, `[Skipped]`, `[Excluded]`, or `[Failed]`), byte size, optional `Tokens` column (`~<N>` for text files, `-` for non-text when `-EstimateTokens` is active), detected encoding, and classification reason.
 3. **Section C — Skipped, Excluded, and Failed Files:** Focused diagnostic list of all non-included files.
-4. **Section D — Readable File Contents:** Verbatim text contents enclosed between `BEGIN FILE: <path>` and
-   `END FILE: <path>` delimiters (showing `Metadata: Size= <X> bytes | Tokens= ~<Y> | Encoding= <Z>` when
-   `-EstimateTokens` is active).
+4. **Section D — Readable File Contents:** Verbatim text contents enclosed between `BEGIN FILE: <path>` and `END FILE: <path>` delimiters (showing `Metadata: Size= <X> bytes | Tokens= ~<Y> | Encoding= <Z>` when `-EstimateTokens` is active).
 5. **Section E — Final Status:** Verification footer and summary counts.
 
 ### Structured JSON Format (`-AsJson`)
 
-When `-AsJson` is specified or `-OutputPath` ends with `.json`, ArchiveLens emits deterministic, indented **UTF-8 (no
-BOM)** JSON conforming to `schemaVersion` `"1.0.0"` by default, or `"1.1.0"` when `-EstimateTokens` is enabled (adding
-`summary.tokenizerModel`, `summary.tokenEstimationMethod`, `summary.estimatedContentTokens`,
-`summary.estimatedTotalTokens`, `inventory[].estimatedTokens`, and `files[].estimatedTokens`):
+When `-AsJson` is specified or `-OutputPath` ends with `.json`, ArchiveLens emits deterministic, indented **UTF-8 (no BOM)** JSON conforming to `schemaVersion` `"1.0.0"` by default, or `"1.1.0"` when `-EstimateTokens` is enabled (adding `summary.tokenizerModel`, `summary.tokenEstimationMethod`, `summary.estimatedContentTokens`, `summary.estimatedTotalTokens`, `inventory[].estimatedTokens`, and `files[].estimatedTokens`):
 
 ```json
 {
@@ -300,9 +278,7 @@ BOM)** JSON conforming to `schemaVersion` `"1.0.0"` by default, or `"1.1.0"` whe
 }
 ```
 
-When `-EstimateTokens` is omitted, `schemaVersion` remains `"1.0.0"` and none of the token properties are emitted. When
-`-ListOnly` is combined with `-AsJson` (or a `.json` target), the `"files"` array is omitted so only metadata,
-`summary`, and `inventory` are emitted.
+When `-EstimateTokens` is omitted, `schemaVersion` remains `"1.0.0"` and none of the token properties are emitted. When `-ListOnly` is combined with `-AsJson` (or a `.json` target), the `"files"` array is omitted so only metadata, `summary`, and `inventory` are emitted.
 
 ### Exit Codes
 
