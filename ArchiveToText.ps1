@@ -57,6 +57,13 @@ param(
     [switch]$SaveReport,
 
     [Parameter()]
+    [switch]$EstimateTokens,
+
+    [Parameter()]
+    [ValidateSet('heuristic', 'cl100k_base', 'o200k_base', 'claude')]
+    [string]$TokenizerModel,
+
+    [Parameter()]
     [switch]$Force
 )
 
@@ -147,6 +154,14 @@ try
     {
         $invokeParams['SaveReport'] = $true
     }
+    if ($EstimateTokens.IsPresent)
+    {
+        $invokeParams['EstimateTokens'] = $true
+    }
+    if ($PSBoundParameters.ContainsKey('TokenizerModel'))
+    {
+        $invokeParams['TokenizerModel'] = $TokenizerModel
+    }
     if ($PSBoundParameters.ContainsKey('Verbose'))
     {
         $invokeParams['Verbose'] = $PSBoundParameters['Verbose']
@@ -202,6 +217,11 @@ try
         Write-Host ("Output Report : {0}" -f $outputDisplay)
         Write-Host ("Summary Counts: Discovered={0} | Included={1} | Skipped={2} | Excluded={3} | Failed={4}" -f `
             $summary.DiscoveredCount, $summary.IncludedCount, $summary.SkippedCount, $summary.ExcludedCount, $summary.FailedCount)
+        if ($null -ne $summary.TokenizerModel)
+        {
+            Write-Host ("Token Estimate: Content=~{0} | Report=~{1} (Profile: {2})" -f `
+                $summary.EstimatedContentTokens, $summary.EstimatedTotalTokens, $summary.TokenizerModel)
+        }
         exit $summary.ExitCode
     }
 
