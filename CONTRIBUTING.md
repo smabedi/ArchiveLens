@@ -27,10 +27,12 @@ ArchiveLens/
 ├── Private/                  # Internal domain-grouped helpers (never exported)
 │   ├── ArchiveFormats.ps1
 │   ├── FileClassification.ps1
+│   ├── IgnoreEngine.ps1
 │   ├── LifecycleHelpers.ps1
 │   ├── PathHelpers.ps1
 │   ├── ReportWriters.ps1
 │   ├── SevenZipExtraction.ps1
+│   ├── TokenEstimator.ps1
 │   └── ZipExtraction.ps1
 └── Tests/
     └── ArchiveLens.Tests.ps1 # Pester v5 automated test suite

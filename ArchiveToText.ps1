@@ -1,7 +1,51 @@
 ﻿<#
 .SYNOPSIS
 Command-line script wrapper for ArchiveLens (Convert-ArchiveToText).
-Used by the CMD launcher (ArchiveToText.cmd) and direct script execution.
+
+.DESCRIPTION
+Invoked by the Windows CMD launcher (ArchiveToText.cmd) or directly from PowerShell.
+Forwards arguments to Convert-ArchiveToText, expands comma-separated -ExcludePattern values for CMD usability,
+isolates warnings to stderr in -Stdout streaming mode, and propagates exit codes (0 = success, 1 = fatal error,
+2 = partial success).
+
+.PARAMETER ArchivePath
+Path to the input archive (.zip, .rar, .7z, .tar, .gz, .tgz, .bz2, .xz, or .zst).
+
+.PARAMETER OutputPath
+Destination report path (.txt or .json). Pass '-' to stream directly to stdout.
+
+.PARAMETER AsJson
+Emits deterministic UTF-8 (no BOM) JSON instead of the text report.
+
+.PARAMETER Stdout
+Streams the generated report directly to stdout without creating a file on disk.
+
+.PARAMETER ExcludePattern
+One or more wildcard patterns to exclude. Accepts PowerShell string arrays or a quoted comma-separated string from CMD (e.g., "*.min.js,dist/*").
+
+.PARAMETER IgnoreFile
+Explicit custom ignore file path (.gitignore syntax), evaluated last with highest ignore-rule precedence.
+
+.PARAMETER UseGitIgnore
+Opt-in switch to also honor .gitignore files inside the archive (.archivelensignore rules take priority).
+
+.PARAMETER NoIgnoreFile
+Disables automatic discovery of archive-embedded and host-directory .archivelensignore files.
+
+.PARAMETER CaseSensitiveIgnore
+Enables case-sensitive matching for ignore rules (case-insensitive by default on Windows).
+
+.PARAMETER Help
+Displays command-line usage instructions and exits with code 0. Also triggered by /?, -?, -h, or --help.
+
+.PARAMETER Version
+Displays the ArchiveLens version and exits with code 0. Also triggered by --version.
+
+.EXAMPLE
+ArchiveToText "C:\Projects\MyRepo.zip" -UseGitIgnore -EstimateTokens
+
+.EXAMPLE
+ArchiveToText "C:\Projects\MyRepo.zip" -ExcludePattern "*.min.js,dist/*" -AsJson -Stdout
 #>
 [CmdletBinding(SupportsShouldProcess = $true)]
 param(
@@ -31,6 +75,18 @@ param(
 
     [Parameter()]
     [string[]]$ExcludePattern = @(),
+
+    [Parameter()]
+    [string]$IgnoreFile,
+
+    [Parameter()]
+    [switch]$UseGitIgnore,
+
+    [Parameter()]
+    [switch]$NoIgnoreFile,
+
+    [Parameter()]
+    [switch]$CaseSensitiveIgnore,
 
     [Parameter()]
     [int]$MaxFileSizeMB,
@@ -64,7 +120,14 @@ param(
     [string]$TokenizerModel,
 
     [Parameter()]
-    [switch]$Force
+    [switch]$Force,
+
+    [Parameter()]
+    [Alias('h')]
+    [switch]$Help,
+
+    [Parameter()]
+    [switch]$Version
 )
 
 $ErrorActionPreference = 'Stop'
@@ -78,6 +141,80 @@ if (-not (Test-Path -LiteralPath $moduleManifest -PathType Leaf))
 
 try
 {
+    # 1. Fast-path CLI help (/?, -?, -h, --help, -Help) and version (--version, -Version)
+    $trimmedFirstArg = if ($PSBoundParameters.ContainsKey('ArchivePath') -and $null -ne $ArchivePath) { $ArchivePath.Trim() } else { '' }
+    $isVersionRequest = $Version.IsPresent -or (
+        $trimmedFirstArg -ceq '--version' -and -not (Test-Path -LiteralPath $trimmedFirstArg -PathType Leaf)
+    )
+    $isHelpRequest = $Help.IsPresent -or (
+        $trimmedFirstArg -in @('/?', '-?')
+    ) -or (
+        $trimmedFirstArg -in @('--help', '-h') -and -not (Test-Path -LiteralPath $trimmedFirstArg -PathType Leaf)
+    )
+
+    if ($isVersionRequest -or $isHelpRequest)
+    {
+        $manifestMeta = Import-PowerShellDataFile -Path $moduleManifest -ErrorAction Stop
+        $cliVersion = [string]$manifestMeta['ModuleVersion']
+
+        if ($isVersionRequest)
+        {
+            Write-Output "ArchiveLens v$cliVersion"
+            exit 0
+        }
+
+        $helpText = @"
+ArchiveLens v$cliVersion — Safe Archive-to-Text / JSON Inspector for LLMs & CI/CD
+
+USAGE:
+  ArchiveToText <ArchivePath> [OutputPath] [Options]
+  ArchiveToText /? | -h | --help | -Help
+  ArchiveToText --version | -Version
+
+OUTPUT & FORMAT OPTIONS:
+  -AsJson                     Emit RFC 8259 UTF-8 JSON (defaults output to .json)
+  -Stdout                     Stream report directly to stdout (no file written)
+  -ListOnly                   Dry-run inventory without embedding file contents
+  -DeepScan                   Extract temporarily with -ListOnly for byte-level checks
+  -SaveReport                 Save -ListOnly inventory report to -OutputPath
+  -Force                      Overwrite existing output file
+
+FILTERING & IGNORE OPTIONS:
+  -IncludeGit                 Include files inside .git/ directories (excluded by default)
+  -ExcludeSensitive           Authoritatively exclude secrets (.env*, *.pem, *.key, id_rsa*, etc.)
+  -ExcludePattern <Patterns>  Wildcard exclusions; in CMD pass a quoted comma-separated list
+                              (e.g., -ExcludePattern "*.min.js,dist/*")
+  -IgnoreFile <Path>          Explicit .gitignore-syntax ignore file (highest ignore precedence)
+  -UseGitIgnore               Also honor .gitignore files inside the archive (.archivelensignore wins)
+  -NoIgnoreFile               Disable auto-discovery of archive and host .archivelensignore files
+  -CaseSensitiveIgnore        Enable case-sensitive ignore matching (case-insensitive by default)
+
+TOKEN ESTIMATION & LIMITS:
+  -EstimateTokens             Add approximate per-file, content, and report LLM token counts
+  -TokenizerModel <Profile>   heuristic (default) | cl100k_base | o200k_base | claude
+  -SevenZipPath <Path>        Explicit path to 7z.exe for non-ZIP formats
+  -MaxFileSizeMB <1-500>      Max per-file text size in MB (default: 10)
+  -MaxTotalSizeMB <1-10000>   Max cumulative uncompressed size in MB (default: 250)
+  -MaxEntryCount <1-500000>   Max archive entries allowed (default: 10000)
+  -FallbackEncodingCodePage   Fallback Windows code page (default: 1252; 0 disables)
+  -NoInteractive              Disable Read-Host prompts when ArchivePath is omitted
+
+EXIT CODES:
+  0  Success
+  1  Fatal error (missing file, invalid arguments, safety limit, or I/O error)
+  2  Partial success (report generated, but one or more files failed decoding)
+
+EXAMPLES:
+  ArchiveToText "C:\Projects\MyRepo.zip"
+  ArchiveToText "C:\Projects\MyRepo.zip" -UseGitIgnore -EstimateTokens -TokenizerModel o200k_base
+  ArchiveToText "C:\Projects\MyRepo.zip" -ExcludePattern "*.min.js,dist/*" -Force
+  ArchiveToText "C:\Projects\MyRepo.zip" -AsJson -Stdout | jq ".summary"
+"@
+        Write-Output $helpText
+        exit 0
+    }
+
+    # 2. Import ArchiveLens module and compute execution mode
     Import-Module -Name $moduleManifest -Force -ErrorAction Stop
 
     $outputPathBound = $PSBoundParameters.ContainsKey('OutputPath')
@@ -124,7 +261,43 @@ try
     }
     if ($PSBoundParameters.ContainsKey('ExcludePattern'))
     {
-        $invokeParams['ExcludePattern'] = $ExcludePattern
+        # Expand comma-separated values so Windows CMD users can pass -ExcludePattern "*.min.js,dist/*"
+        $expandedExcludePatterns = [System.Collections.Generic.List[string]]::new()
+        foreach ($rawPattern in $ExcludePattern)
+        {
+            if ([string]::IsNullOrWhiteSpace($rawPattern))
+            {
+                continue
+            }
+            foreach ($part in ($rawPattern -split ','))
+            {
+                $trimmedPart = $part.Trim()
+                if (-not [string]::IsNullOrWhiteSpace($trimmedPart))
+                {
+                    $expandedExcludePatterns.Add($trimmedPart)
+                }
+            }
+        }
+        if ($expandedExcludePatterns.Count -gt 0)
+        {
+            $invokeParams['ExcludePattern'] = $expandedExcludePatterns.ToArray()
+        }
+    }
+    if ($PSBoundParameters.ContainsKey('IgnoreFile'))
+    {
+        $invokeParams['IgnoreFile'] = $IgnoreFile
+    }
+    if ($UseGitIgnore.IsPresent)
+    {
+        $invokeParams['UseGitIgnore'] = $true
+    }
+    if ($NoIgnoreFile.IsPresent)
+    {
+        $invokeParams['NoIgnoreFile'] = $true
+    }
+    if ($CaseSensitiveIgnore.IsPresent)
+    {
+        $invokeParams['CaseSensitiveIgnore'] = $true
     }
     if ($IncludeGit.IsPresent)
     {
@@ -175,6 +348,7 @@ try
         $invokeParams['Confirm'] = $PSBoundParameters['Confirm']
     }
 
+    # 3. Execute in stdout streaming mode (warnings routed to stderr, pure payload to stdout)
     if ($isStdoutMode)
     {
         try
@@ -208,6 +382,7 @@ try
         exit $exitCode
     }
 
+    # 4. Execute in standard report/console mode and print CLI summary banner
     $summary = Convert-ArchiveToText @invokeParams
 
     if ($null -ne $summary)

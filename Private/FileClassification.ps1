@@ -252,8 +252,9 @@ function Get-FileMetadataExclusion
 {
     <#
     .SYNOPSIS
-    Evaluates metadata-based exclusion and skip rules (.git, user patterns, sensitive patterns,
-    known binary extensions, and per-file size caps) shared across full scans and fast -ListOnly scans.
+    Evaluates metadata-based exclusion and skip rules (.git, sensitive patterns, user patterns,
+    .archivelensignore/.gitignore rules, known binary extensions, and per-file size caps)
+    shared across full scans and fast -ListOnly scans.
     Returns a hashtable with Status and Reason if excluded/skipped, or $null if eligible for text classification.
     #>
     [CmdletBinding()]
@@ -278,10 +279,14 @@ function Get-FileMetadataExclusion
         [string[]]$ExcludePattern = @(),
 
         [Parameter(Mandatory = $true)]
-        [long]$MaxFileBytes
+        [long]$MaxFileBytes,
+
+        [Parameter()]
+        [AllowNull()]
+        [hashtable]$IgnoreRuleSet = $null
     )
 
-    # 1. Check .git exclusion
+    # 1. Check .git exclusion (authoritative unless -IncludeGit is set)
     if (-not $IncludeGit)
     {
         if ($RelativePath -match '(^|/)\.git(/|$)')
@@ -293,7 +298,22 @@ function Get-FileMetadataExclusion
         }
     }
 
-    # 2. Check user-supplied exclusion patterns
+    # 2. Check sensitive file exclusion (-ExcludeSensitive is authoritative over ignore rules)
+    if ($ExcludeSensitive)
+    {
+        foreach ($sensPattern in $script:SensitiveFilePatterns)
+        {
+            if ($FileName -like $sensPattern -or $RelativePath -like $sensPattern)
+            {
+                return @{
+                    Status = 'Excluded'
+                    Reason = "Excluded as potentially sensitive file ('$sensPattern')"
+                }
+            }
+        }
+    }
+
+    # 3. Check user-supplied CLI exclusion patterns
     if ($null -ne $ExcludePattern -and $ExcludePattern.Count -gt 0)
     {
         foreach ($pattern in $ExcludePattern)
@@ -312,22 +332,17 @@ function Get-FileMetadataExclusion
         }
     }
 
-    # 3. Check sensitive file exclusion (-ExcludeSensitive)
-    if ($ExcludeSensitive)
+    # 4. Check .archivelensignore / .gitignore / -IgnoreFile rules
+    if ($null -ne $IgnoreRuleSet)
     {
-        foreach ($sensPattern in $script:SensitiveFilePatterns)
+        $ignoreDecision = Test-ArchiveLensIgnoreMatch -IgnoreRuleSet $IgnoreRuleSet -RelativePath $RelativePath
+        if ($null -ne $ignoreDecision)
         {
-            if ($FileName -like $sensPattern -or $RelativePath -like $sensPattern)
-            {
-                return @{
-                    Status = 'Excluded'
-                    Reason = "Excluded as potentially sensitive file ('$sensPattern')"
-                }
-            }
+            return $ignoreDecision
         }
     }
 
-    # 4. Check known binary extension
+    # 5. Check known binary extension
     $ext = [System.IO.Path]::GetExtension($FileName)
     if (-not [string]::IsNullOrEmpty($ext) -and $script:KnownBinaryExtensions.Contains($ext))
     {
@@ -337,7 +352,7 @@ function Get-FileMetadataExclusion
         }
     }
 
-    # 5. Check file size limit
+    # 6. Check file size limit
     if ($SizeBytes -gt $MaxFileBytes)
     {
         $limitMB = [Math]::Round($MaxFileBytes / 1MB, 2)
@@ -383,6 +398,10 @@ function Read-AndClassifyFile
         [int]$FallbackEncodingCodePage,
 
         [Parameter()]
+        [AllowNull()]
+        [hashtable]$IgnoreRuleSet = $null,
+
+        [Parameter()]
         [bool]$MetadataOnly = $false,
 
         [Parameter()]
@@ -413,7 +432,8 @@ function Read-AndClassifyFile
         -IncludeGit $IncludeGit `
         -ExcludeSensitive $ExcludeSensitive `
         -ExcludePattern $ExcludePattern `
-        -MaxFileBytes $MaxFileBytes
+        -MaxFileBytes $MaxFileBytes `
+        -IgnoreRuleSet $IgnoreRuleSet
 
     if ($null -ne $metadataDecision)
     {
@@ -677,6 +697,10 @@ function Read-VerifiedEntryContent
         [int]$FallbackEncodingCodePage,
 
         [Parameter()]
+        [AllowNull()]
+        [hashtable]$IgnoreRuleSet = $null,
+
+        [Parameter()]
         [switch]$EstimateTokens,
 
         [Parameter()]
@@ -711,6 +735,7 @@ function Read-VerifiedEntryContent
         -ExcludePattern $ExcludePattern `
         -MaxFileBytes $MaxFileBytes `
         -FallbackEncodingCodePage $FallbackEncodingCodePage `
+        -IgnoreRuleSet $IgnoreRuleSet `
         -MetadataOnly $false `
         -EstimateTokens:$EstimateTokens `
         -TokenizerModel $TokenizerModel
