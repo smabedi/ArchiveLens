@@ -356,7 +356,7 @@ function Read-AndClassifyFile
     <#
     .SYNOPSIS
     Inspects, classifies, and strictly decodes a candidate file.
-    Returns a classification hashtable with Status, EncodingName, Reason, and Content.
+    Returns a classification hashtable with Status, Encoding, Reason, Content, and optional EstimatedTokens.
     #>
     [CmdletBinding()]
     param(
@@ -383,18 +383,26 @@ function Read-AndClassifyFile
         [int]$FallbackEncodingCodePage,
 
         [Parameter()]
-        [bool]$MetadataOnly = $false
+        [bool]$MetadataOnly = $false,
+
+        [Parameter()]
+        [switch]$EstimateTokens,
+
+        [Parameter()]
+        [ValidateSet('heuristic', 'cl100k_base', 'o200k_base', 'claude')]
+        [string]$TokenizerModel = 'heuristic'
     )
 
     $result = @{
-        RelativePath = $RelativePath
-        FullName = $FileInfo.FullName
-        SizeBytes = $FileInfo.Length
-        Status = 'Skipped'
-        Encoding = '-'
-        Reason = ''
-        Content = $null
-        LastWriteUtc = $FileInfo.LastWriteTimeUtc
+        RelativePath    = $RelativePath
+        FullName        = $FileInfo.FullName
+        SizeBytes       = $FileInfo.Length
+        Status          = 'Skipped'
+        Encoding        = '-'
+        Reason          = ''
+        Content         = $null
+        LastWriteUtc    = $FileInfo.LastWriteTimeUtc
+        EstimatedTokens = $null
     }
 
     # 1. Evaluate shared metadata-based exclusion and skip rules
@@ -421,6 +429,10 @@ function Read-AndClassifyFile
         $result.Encoding = 'UTF-8 (Empty)'
         $result.Reason = 'Included (empty file)'
         $result.Content = ''
+        if ($EstimateTokens)
+        {
+            $result.EstimatedTokens = 0
+        }
         return $result
     }
 
@@ -487,6 +499,10 @@ function Read-AndClassifyFile
             $result.Status = 'Text'
             $result.Encoding = $bomLabel
             $result.Reason = 'Included'
+            if ($EstimateTokens)
+            {
+                $result.EstimatedTokens = [int](Measure-ArchiveLensTokenCount -Text $decoded -TokenizerModel $TokenizerModel)
+            }
             if (-not $MetadataOnly)
             {
                 $result.Content = $decoded
@@ -524,6 +540,10 @@ function Read-AndClassifyFile
                 $result.Status = 'Text'
                 $result.Encoding = if ($isBigEndian) { 'UTF-16 BE (No BOM)' } else { 'UTF-16 LE (No BOM)' }
                 $result.Reason = 'Included'
+                if ($EstimateTokens)
+                {
+                    $result.EstimatedTokens = [int](Measure-ArchiveLensTokenCount -Text $decoded16 -TokenizerModel $TokenizerModel)
+                }
                 if (-not $MetadataOnly)
                 {
                     $result.Content = $decoded16
@@ -564,6 +584,10 @@ function Read-AndClassifyFile
         $result.Status = 'Text'
         $result.Encoding = 'UTF-8'
         $result.Reason = 'Included'
+        if ($EstimateTokens)
+        {
+            $result.EstimatedTokens = [int](Measure-ArchiveLensTokenCount -Text $decodedUtf8 -TokenizerModel $TokenizerModel)
+        }
         if (-not $MetadataOnly)
         {
             $result.Content = $decodedUtf8
@@ -592,6 +616,10 @@ function Read-AndClassifyFile
                 $result.Status = 'Text'
                 $result.Encoding = "Fallback-CP $FallbackEncodingCodePage"
                 $result.Reason = "Included via fallback encoding (CodePage $FallbackEncodingCodePage; non-UTF-8 byte stream)"
+                if ($EstimateTokens)
+                {
+                    $result.EstimatedTokens = [int](Measure-ArchiveLensTokenCount -Text $decodedFallback -TokenizerModel $TokenizerModel)
+                }
                 if (-not $MetadataOnly)
                 {
                     $result.Content = $decodedFallback
@@ -646,7 +674,14 @@ function Read-VerifiedEntryContent
         [long]$MaxFileBytes,
 
         [Parameter(Mandatory = $true)]
-        [int]$FallbackEncodingCodePage
+        [int]$FallbackEncodingCodePage,
+
+        [Parameter()]
+        [switch]$EstimateTokens,
+
+        [Parameter()]
+        [ValidateSet('heuristic', 'cl100k_base', 'o200k_base', 'claude')]
+        [string]$TokenizerModel = 'heuristic'
     )
 
     $fInfo = [System.IO.FileInfo]::new($Entry.FullName)
@@ -655,6 +690,7 @@ function Read-VerifiedEntryContent
         $Entry.Status = 'Failed'
         $Entry.Encoding = '-'
         $Entry.Reason = 'File disappeared during report generation'
+        $Entry.EstimatedTokens = $null
         return $null
     }
 
@@ -663,6 +699,7 @@ function Read-VerifiedEntryContent
         $Entry.Status = 'Failed'
         $Entry.Encoding = '-'
         $Entry.Reason = 'File size or timestamp changed unexpectedly between inventory and content passes'
+        $Entry.EstimatedTokens = $null
         return $null
     }
 
@@ -674,14 +711,22 @@ function Read-VerifiedEntryContent
         -ExcludePattern $ExcludePattern `
         -MaxFileBytes $MaxFileBytes `
         -FallbackEncodingCodePage $FallbackEncodingCodePage `
-        -MetadataOnly $false
+        -MetadataOnly $false `
+        -EstimateTokens:$EstimateTokens `
+        -TokenizerModel $TokenizerModel
 
     if ($fullRead.Status -ne 'Text')
     {
         $Entry.Status = $fullRead.Status
         $Entry.Encoding = $fullRead.Encoding
         $Entry.Reason = $fullRead.Reason
+        $Entry.EstimatedTokens = $null
         return $null
+    }
+
+    if ($EstimateTokens)
+    {
+        $Entry.EstimatedTokens = $fullRead.EstimatedTokens
     }
 
     return $fullRead

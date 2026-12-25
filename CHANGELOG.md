@@ -5,6 +5,18 @@ All notable changes to **ArchiveLens** will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.6.0] - 2026-12-25
+
+### Added
+- Token & Context Budget Estimator (`-EstimateTokens`) with calibrated heuristic profiles via `-TokenizerModel` (`heuristic`, `cl100k_base`, `o200k_base`, `claude`) to evaluate per-file, total content, and full-report LLM token consumption.
+- High-performance estimation engine in `Private/TokenEstimator.ps1` using a lazy, once-per-session C# 5.0-compatible static helper (zero startup cost when `-EstimateTokens` is not used, zero external dependencies, and automatic pure `.NET` UTF-8 fallback if dynamic compilation is restricted) calibrated for ASCII prose/code syntax and multilingual scripts (Persian/Arabic, CJK, Cyrillic, Latin-Extended, and emoji/surrogate pairs).
+- Zero-duplicate-I/O integration computing per-file token counts directly from in-memory decoded text during Pass 2 (or Pass 1 during `-ListOnly -DeepScan`) while preserving O(1) memory disk streaming for large reports.
+- Extended Text report output when `-EstimateTokens` is active: adds `Tokenizer Profile`, `Estimated Tokens (Content)`, and `Estimated Tokens (Report)` to Section A, a `Tokens` column (`~<N>` / `-`) to Section B, and `Tokens= ~<Y>` to Section D file metadata headers (leaving default runs without `-EstimateTokens` byte-for-byte unchanged).
+- Extended JSON report output (`schemaVersion: "1.1.0"` when `-EstimateTokens` is active; `"1.0.0"` unchanged by default) adding `summary.tokenizerModel`, `summary.tokenEstimationMethod`, `summary.estimatedContentTokens`, `summary.estimatedTotalTokens`, `inventory[].estimatedTokens`, and `files[].estimatedTokens`.
+- Seamless `-ListOnly` composition: `-ListOnly -DeepScan -EstimateTokens` computes decoded content estimates without embedding contents, while fast `-ListOnly -EstimateTokens` approximates tokens from `SizeBytes` without disk extraction and labels estimates as size-based.
+- Added `TokenizerModel`, `EstimatedContentTokens`, and `EstimatedTotalTokens` properties to `-PassThru` summary objects (`$null` when `-EstimateTokens` is omitted) and a `Token Estimate:` banner line in non-`-Stdout` CLI runs (`ArchiveToText.ps1`).
+- Emits a warning (routed to `stderr` in `-Stdout` CLI mode) when `-TokenizerModel` is explicitly supplied without `-EstimateTokens`.
+
 ## [0.5.1] - 2026-12-25
 
 ### Changed & Fixed

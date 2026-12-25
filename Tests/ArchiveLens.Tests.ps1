@@ -182,7 +182,10 @@ Describe 'ArchiveLens Core Functionality' {
                 'Invoke-SevenZipSinglePass',
                 'Read-AndClassifyFile',
                 'ConvertTo-ArchiveLensJsonReport',
-                'Copy-ArchiveLensPackageToDirectory'
+                'Copy-ArchiveLensPackageToDirectory',
+                'Initialize-ArchiveLensTokenEstimator',
+                'Measure-ArchiveLensTokenCount',
+                'Measure-ArchiveLensSizeBasedTokenCount'
             )
             foreach ($helperName in $privateHelpers)
             {
@@ -1326,6 +1329,375 @@ Describe 'ArchiveLens Core Functionality' {
             {
                 $proc.Dispose()
             }
+        }
+    }
+
+    Context 'Token and Context Budget Estimator (-EstimateTokens)' {
+        It 'Preserves backward-compatible Text and JSON 1.0.0 output and null PassThru token fields when -EstimateTokens is omitted' {
+            $zipPath = Join-Path $script:WorkDir 'DefaultNoTokens.zip'
+            $txtOut = Join-Path $script:WorkDir 'DefaultNoTokens.txt'
+            $jsonOut = Join-Path $script:WorkDir 'DefaultNoTokens.json'
+            $utf8 = [System.Text.UTF8Encoding]::new($false)
+
+            New-TestZipFromHashtables -ZipPath $zipPath -Entries @(
+                @{ Path = 'app.py'; Bytes = $utf8.GetBytes("def greet(name):`n    return f'Hello {name}'`n") },
+                @{ Path = 'logo.png'; Bytes = [byte[]]@(0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A) }
+            )
+
+            $resTxt = Convert-ArchiveToText -ArchivePath $zipPath -OutputPath $txtOut -PassThru
+            $resTxt.ExitCode | Should -Be 0
+            $resTxt.TokenizerModel | Should -BeNullOrEmpty
+            $resTxt.EstimatedContentTokens | Should -BeNullOrEmpty
+            $resTxt.EstimatedTotalTokens | Should -BeNullOrEmpty
+
+            $txtContent = [System.IO.File]::ReadAllText($txtOut, $utf8)
+            $txtContent | Should -Not -Match 'Tokenizer Profile'
+            $txtContent | Should -Not -Match 'Estimated Tokens'
+            $txtContent | Should -Match 'Format: \[Status\] RelativePath \| Size \(Bytes\) \| Encoding \| Details'
+            $txtContent | Should -Not -Match 'Tokens='
+
+            $resJson = Convert-ArchiveToText -ArchivePath $zipPath -OutputPath $jsonOut -AsJson -PassThru
+            $resJson.ExitCode | Should -Be 0
+            $resJson.TokenizerModel | Should -BeNullOrEmpty
+            $resJson.EstimatedContentTokens | Should -BeNullOrEmpty
+            $resJson.EstimatedTotalTokens | Should -BeNullOrEmpty
+
+            $rawJson = [System.IO.File]::ReadAllText($jsonOut, $utf8)
+            $parsed = $rawJson | ConvertFrom-Json
+            $parsed.schemaVersion | Should -Be '1.0.0'
+            ($null -eq $parsed.summary.PSObject.Properties['tokenizerModel']) | Should -BeTrue
+            ($null -eq $parsed.summary.PSObject.Properties['tokenEstimationMethod']) | Should -BeTrue
+            ($null -eq $parsed.summary.PSObject.Properties['estimatedContentTokens']) | Should -BeTrue
+            ($null -eq $parsed.summary.PSObject.Properties['estimatedTotalTokens']) | Should -BeTrue
+            ($null -eq $parsed.inventory[0].PSObject.Properties['estimatedTokens']) | Should -BeTrue
+            ($null -eq $parsed.files[0].PSObject.Properties['estimatedTokens']) | Should -BeTrue
+        }
+
+        It 'Emits a warning and leaves output unchanged when -TokenizerModel is explicitly specified without -EstimateTokens' {
+            $zipPath = Join-Path $script:WorkDir 'WarnTokenizerOnly.zip'
+            $utf8 = [System.Text.UTF8Encoding]::new($false)
+
+            New-TestZipFromHashtables -ZipPath $zipPath -Entries @(
+                @{ Path = 'readme.md'; Bytes = $utf8.GetBytes("# Warning check`n") }
+            )
+
+            $warnMessages = $null
+            $res = Convert-ArchiveToText -ArchivePath $zipPath -TokenizerModel o200k_base -AsJson -PassThru -WarningVariable warnMessages -WarningAction SilentlyContinue
+            $res.ExitCode | Should -Be 0
+            $res.TokenizerModel | Should -BeNullOrEmpty
+            $res.EstimatedContentTokens | Should -BeNullOrEmpty
+            $res.EstimatedTotalTokens | Should -BeNullOrEmpty
+            ($warnMessages -join ' ') | Should -Match 'TokenizerModel.*has no effect without -EstimateTokens'
+
+            $parsed = [System.IO.File]::ReadAllText($res.OutputPath, $utf8) | ConvertFrom-Json
+            $parsed.schemaVersion | Should -Be '1.0.0'
+            ($null -eq $parsed.summary.PSObject.Properties['tokenizerModel']) | Should -BeTrue
+        }
+
+        It 'Populates Section A, Section B, Section D, and PassThru token metrics accurately in Text reports' {
+            $zipPath = Join-Path $script:WorkDir 'TextTokens.zip'
+            $outPath = Join-Path $script:WorkDir 'TextTokens.txt'
+            $utf8 = [System.Text.UTF8Encoding]::new($false)
+
+            New-TestZipFromHashtables -ZipPath $zipPath -Entries @(
+                @{ Path = 'src/main.js'; Bytes = $utf8.GetBytes("function addNumbers(alphaValue, betaValue) { return alphaValue + betaValue; }`n") },
+                @{ Path = 'empty.txt'; Bytes = [byte[]]@() },
+                @{ Path = 'photo.png'; Bytes = [byte[]]@(0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A) },
+                @{ Path = '.git/config'; Bytes = $utf8.GetBytes("[core]`n") }
+            )
+
+            $res = Convert-ArchiveToText -ArchivePath $zipPath -OutputPath $outPath -EstimateTokens -PassThru
+            $res.ExitCode | Should -Be 0
+            $res.TokenizerModel | Should -Be 'heuristic'
+            $res.EstimatedContentTokens | Should -BeGreaterThan 0
+            $res.EstimatedTotalTokens | Should -BeGreaterThan $res.EstimatedContentTokens
+
+            $report = [System.IO.File]::ReadAllText($outPath, $utf8)
+            $report | Should -Match 'Tokenizer Profile\s*:\s*heuristic \(heuristic\)'
+            $report | Should -Match ("Estimated Tokens \(Content\)\s*:\s*~" + $res.EstimatedContentTokens + ' tokens')
+            $report | Should -Match ("Estimated Tokens \(Report\)\s*:\s*~" + $res.EstimatedTotalTokens + ' tokens')
+            $report | Should -Match 'Format: \[Status\] RelativePath \| Size \(Bytes\) \| Tokens \| Encoding \| Details'
+            $report | Should -Match '\[Text\s*\] empty\.txt \| 0 B \| ~0 \| UTF-8 \(Empty\) \|'
+            $report | Should -Match '\[Skipped\s*\] photo\.png \| 8 B \| - \| - \|'
+            $report | Should -Match '\[Excluded\] \.git/config \| 7 B \| - \| - \|'
+
+            $mainInvMatch = [regex]::Match($report, '\[Text\s*\] src/main\.js \| \d+ B \| ~(\d+) \| UTF-8 \| Included')
+            $mainInvMatch.Success | Should -BeTrue
+            $mainTokens = [int]$mainInvMatch.Groups[1].Value
+            $mainTokens | Should -BeGreaterThan 0
+            $res.EstimatedContentTokens | Should -Be $mainTokens
+
+            $report | Should -Match ("Metadata: Size= \d+ bytes \| Tokens= ~$mainTokens \| Encoding= UTF-8")
+            $report | Should -Match 'Metadata: Size= 0 bytes \| Tokens= ~0 \| Encoding= UTF-8 \(Empty\)'
+        }
+
+        It 'Emits schemaVersion 1.1.0 JSON with token summary, inventory, and file estimates matching PassThru' {
+            $zipPath = Join-Path $script:WorkDir 'JsonTokens.zip'
+            $outPath = Join-Path $script:WorkDir 'JsonTokens.json'
+            $utf8 = [System.Text.UTF8Encoding]::new($false)
+
+            New-TestZipFromHashtables -ZipPath $zipPath -Entries @(
+                @{ Path = 'a_code.py'; Bytes = $utf8.GetBytes("for idx in range(10):`n    print(idx * 2)`n") },
+                @{ Path = 'b_empty.txt'; Bytes = [byte[]]@() },
+                @{ Path = 'c_bin.png'; Bytes = [byte[]]@(0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A) },
+                @{ Path = '.git/HEAD'; Bytes = $utf8.GetBytes("ref: refs/heads/main`n") }
+            )
+
+            $res = Convert-ArchiveToText -ArchivePath $zipPath -OutputPath $outPath -EstimateTokens -TokenizerModel cl100k_base -PassThru
+            $res.ExitCode | Should -Be 0
+            $res.OutputFormat | Should -Be 'JSON'
+            $res.TokenizerModel | Should -Be 'cl100k_base'
+            $res.EstimatedContentTokens | Should -BeGreaterThan 0
+            $res.EstimatedTotalTokens | Should -BeGreaterThan $res.EstimatedContentTokens
+
+            $rawBytes = [System.IO.File]::ReadAllBytes($outPath)
+            ($rawBytes.Length -ge 3 -and $rawBytes[0] -eq 0xEF -and $rawBytes[1] -eq 0xBB -and $rawBytes[2] -eq 0xBF) | Should -BeFalse
+
+            $rawJson = [System.IO.File]::ReadAllText($outPath, $utf8)
+            $rawJson | Should -Not -Match "`r`n"
+            $rawJson | Should -Match '"startTimeUtc"\s*:\s*"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z"'
+            $rawJson | Should -Match '"endTimeUtc"\s*:\s*"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z"'
+            $rawJson | Should -Match '"estimatedTokens"\s*:\s*null'
+
+            $parsed = $rawJson | ConvertFrom-Json
+            $parsed.schemaVersion | Should -Be '1.1.0'
+            $parsed.summary.tokenizerModel | Should -Be 'cl100k_base'
+            $parsed.summary.tokenEstimationMethod | Should -Be 'content'
+            $parsed.summary.estimatedContentTokens | Should -Be $res.EstimatedContentTokens
+            $parsed.summary.estimatedTotalTokens | Should -Be $res.EstimatedTotalTokens
+
+            $invCode = $parsed.inventory | Where-Object { $_.relativePath -eq 'a_code.py' }
+            $invEmpty = $parsed.inventory | Where-Object { $_.relativePath -eq 'b_empty.txt' }
+            $invBin = $parsed.inventory | Where-Object { $_.relativePath -eq 'c_bin.png' }
+            $invGit = $parsed.inventory | Where-Object { $_.relativePath -eq '.git/HEAD' }
+
+            $invCode.estimatedTokens | Should -BeGreaterThan 0
+            $invEmpty.estimatedTokens | Should -Be 0
+            $invBin.estimatedTokens | Should -BeNullOrEmpty
+            $invGit.estimatedTokens | Should -BeNullOrEmpty
+
+            $fileCode = $parsed.files | Where-Object { $_.relativePath -eq 'a_code.py' }
+            $fileEmpty = $parsed.files | Where-Object { $_.relativePath -eq 'b_empty.txt' }
+            $fileCode.estimatedTokens | Should -Be $invCode.estimatedTokens
+            $fileEmpty.estimatedTokens | Should -Be 0
+            ($fileCode.estimatedTokens + $fileEmpty.estimatedTokens) | Should -Be $parsed.summary.estimatedContentTokens
+        }
+
+        It 'Produces deterministic, script-aware, and profile-calibrated estimates across all supported TokenizerModel values' {
+            $zipPath = Join-Path $script:WorkDir 'MultilingualCalibration.zip'
+            $utf8 = [System.Text.UTF8Encoding]::new($false)
+
+            $englishProse = ("the quick brown fox jumps over a lazy dog in the quiet park today and walks home slowly ") * 3
+            $denseCode = ("if (cfg_map[idx] !== null) { totalSum += parseInt(rawItems[idx].val_01, 10); } // ok! `n") * 3
+            $persianText = ("سلام دنیا این یک متن آزمایشی فارسی برای بررسی دقیق تخمین توکن در پروفایل مدل زبانی است ") * 3
+            $cjkText = ("これは大規模言語モデルのトークン数推定を検証するための日本語と中文の混在テスト文字列です。") * 3
+
+            New-TestZipFromHashtables -ZipPath $zipPath -Entries @(
+                @{ Path = '01_english.txt'; Bytes = $utf8.GetBytes($englishProse) },
+                @{ Path = '02_code.js'; Bytes = $utf8.GetBytes($denseCode) },
+                @{ Path = '03_persian.txt'; Bytes = $utf8.GetBytes($persianText) },
+                @{ Path = '04_cjk.txt'; Bytes = $utf8.GetBytes($cjkText) }
+            )
+
+            $resultsByProfile = @{}
+            foreach ($profile in @('heuristic', 'cl100k_base', 'o200k_base', 'claude'))
+            {
+                $jsonStr = Convert-ArchiveToText -ArchivePath $zipPath -AsJson -Stdout -EstimateTokens -TokenizerModel $profile
+                $parsed = $jsonStr | ConvertFrom-Json
+                $parsed.schemaVersion | Should -Be '1.1.0'
+                $parsed.summary.tokenizerModel | Should -Be $profile
+                $resultsByProfile[$profile] = $parsed
+            }
+
+            # Verify determinism on repeated run
+            $repeatJson = Convert-ArchiveToText -ArchivePath $zipPath -AsJson -Stdout -EstimateTokens -TokenizerModel 'o200k_base' | ConvertFrom-Json
+            $repeatJson.summary.estimatedContentTokens | Should -Be $resultsByProfile['o200k_base'].summary.estimatedContentTokens
+
+            # Verify higher token density for code and non-Latin scripts relative to plain English prose
+            $heurFiles = @{}
+            foreach ($f in $resultsByProfile['heuristic'].files) { $heurFiles[$f.relativePath] = $f.estimatedTokens }
+            $heurFiles['02_code.js'] | Should -BeGreaterThan $heurFiles['01_english.txt']
+            $heurFiles['03_persian.txt'] | Should -BeGreaterThan $heurFiles['01_english.txt']
+            $heurFiles['04_cjk.txt'] | Should -BeGreaterThan $heurFiles['01_english.txt']
+
+            # Verify cl100k_base estimates higher non-Latin token counts than o200k_base
+            $cl100kPersian = ($resultsByProfile['cl100k_base'].files | Where-Object { $_.relativePath -eq '03_persian.txt' }).estimatedTokens
+            $o200kPersian = ($resultsByProfile['o200k_base'].files | Where-Object { $_.relativePath -eq '03_persian.txt' }).estimatedTokens
+            $cl100kPersian | Should -BeGreaterThan $o200kPersian
+
+            $cl100kCjk = ($resultsByProfile['cl100k_base'].files | Where-Object { $_.relativePath -eq '04_cjk.txt' }).estimatedTokens
+            $o200kCjk = ($resultsByProfile['o200k_base'].files | Where-Object { $_.relativePath -eq '04_cjk.txt' }).estimatedTokens
+            $cl100kCjk | Should -BeGreaterThan $o200kCjk
+
+            # Verify invalid profile name is rejected by ValidateSet
+            { Convert-ArchiveToText -ArchivePath $zipPath -EstimateTokens -TokenizerModel 'invalid_model' -Stdout -ErrorAction Stop } | Should -Throw
+        }
+
+        It 'Composes -EstimateTokens cleanly with fast -ListOnly (size-based) and -ListOnly -DeepScan (content-based) across Text and JSON' {
+            $zipPath = Join-Path $script:WorkDir 'ListOnlyTokens.zip'
+            $deepTxtOut = Join-Path $script:WorkDir 'ListOnlyDeep.txt'
+            $utf8 = [System.Text.UTF8Encoding]::new($false)
+
+            New-TestZipFromHashtables -ZipPath $zipPath -Entries @(
+                @{ Path = 'readable.txt'; Bytes = $utf8.GetBytes("This is readable documentation text for token budgeting.`n") },
+                @{ Path = 'disguised.txt'; Bytes = [byte[]]@(0x48, 0x65, 0x6C, 0x6C, 0x6F, 0x00, 0x01, 0x02, 0x03, 0x04) },
+                @{ Path = 'icon.png'; Bytes = [byte[]]@(0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A) }
+            )
+
+            # 1. Fast -ListOnly -EstimateTokens -Stdout (Text) uses size-based approximation
+            $fastText = Convert-ArchiveToText -ArchivePath $zipPath -ListOnly -EstimateTokens -Stdout
+            $fastText | Should -Match 'Tokenizer Profile\s*:\s*heuristic \(heuristic, size-based\)'
+            $fastText | Should -Match 'size-based token approximation'
+            $fastText | Should -Match '\[Skipped\s*\] icon\.png \| 6 B \| - \| - \|'
+            $fastText | Should -Not -Match 'SECTION D: READABLE FILE CONTENTS'
+
+            # 2. Fast -ListOnly -AsJson -EstimateTokens omits files and flags size-based method
+            $fastJson = Convert-ArchiveToText -ArchivePath $zipPath -ListOnly -AsJson -EstimateTokens | ConvertFrom-Json
+            $fastJson.schemaVersion | Should -Be '1.1.0'
+            ($null -eq $fastJson.PSObject.Properties['files']) | Should -BeTrue
+            $fastJson.summary.tokenEstimationMethod | Should -Be 'size-based'
+            $fastJson.summary.estimatedContentTokens | Should -BeGreaterThan 0
+            $fastJson.summary.estimatedTotalTokens | Should -BeGreaterThan 0
+            ($fastJson.inventory | Where-Object { $_.relativePath -eq 'icon.png' }).estimatedTokens | Should -BeNullOrEmpty
+
+            # 3. -ListOnly -DeepScan -AsJson -EstimateTokens decodes content, catches disguised binary, and matches full content estimate
+            $deepJson = Convert-ArchiveToText -ArchivePath $zipPath -ListOnly -DeepScan -AsJson -EstimateTokens | ConvertFrom-Json
+            $fullJson = Convert-ArchiveToText -ArchivePath $zipPath -AsJson -Stdout -EstimateTokens | ConvertFrom-Json
+
+            $deepJson.schemaVersion | Should -Be '1.1.0'
+            ($null -eq $deepJson.PSObject.Properties['files']) | Should -BeTrue
+            $deepJson.summary.tokenEstimationMethod | Should -Be 'content'
+            $deepJson.summary.included | Should -Be 1
+            $deepJson.summary.skipped | Should -Be 2
+            ($deepJson.inventory | Where-Object { $_.relativePath -eq 'disguised.txt' }).estimatedTokens | Should -BeNullOrEmpty
+            $deepJson.summary.estimatedContentTokens | Should -Be $fullJson.summary.estimatedContentTokens
+
+            # 4. -ListOnly -DeepScan -EstimateTokens -SaveReport writes content-calibrated text report without Section D
+            $savedDeep = Convert-ArchiveToText -ArchivePath $zipPath -OutputPath $deepTxtOut -ListOnly -DeepScan -EstimateTokens -SaveReport -PassThru
+            $savedDeep.ExitCode | Should -Be 0
+            $savedDeep.EstimatedContentTokens | Should -Be $fullJson.summary.estimatedContentTokens
+            $savedDeepText = [System.IO.File]::ReadAllText($deepTxtOut, $utf8)
+            $savedDeepText | Should -Match 'Tokenizer Profile\s*:\s*heuristic \(heuristic\)'
+            $savedDeepText | Should -Not -Match 'size-based'
+            $savedDeepText | Should -Not -Match 'SECTION D: READABLE FILE CONTENTS'
+        }
+
+        It 'Handles empty archives, binary-only archives, and partial-success decoding failures cleanly with -EstimateTokens' {
+            $emptyZip = Join-Path $script:WorkDir 'EmptyTokens.zip'
+            $binZip = Join-Path $script:WorkDir 'BinaryTokens.zip'
+            $partialZip = Join-Path $script:WorkDir 'PartialTokens.zip'
+            $utf8 = [System.Text.UTF8Encoding]::new($false)
+
+            New-TestZipFromHashtables -ZipPath $emptyZip -Entries @()
+            New-TestZipFromHashtables -ZipPath $binZip -Entries @(
+                @{ Path = 'logo.png'; Bytes = [byte[]]@(0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A) }
+            )
+            New-TestZipFromHashtables -ZipPath $partialZip -Entries @(
+                @{ Path = 'good.txt'; Bytes = $utf8.GetBytes("Valid UTF-8 content for token counting.`n") },
+                @{ Path = 'broken.txt'; Bytes = [byte[]]@(0x41, 0x42, 0xC0, 0xAF, 0xFE, 0xFF, 0x43) }
+            )
+
+            # Empty archive (JSON & Text)
+            $emptyJson = Convert-ArchiveToText -ArchivePath $emptyZip -AsJson -Stdout -EstimateTokens | ConvertFrom-Json
+            $emptyJson.schemaVersion | Should -Be '1.1.0'
+            $emptyJson.summary.estimatedContentTokens | Should -Be 0
+            $emptyJson.summary.estimatedTotalTokens | Should -BeGreaterThan 0
+
+            $emptyTxt = Convert-ArchiveToText -ArchivePath $emptyZip -Stdout -EstimateTokens
+            $emptyTxt | Should -Match 'Estimated Tokens \(Content\)\s*:\s*~0 tokens'
+            $emptyTxt | Should -Match 'Estimated Tokens \(Report\)\s*:\s*~[1-9]\d* tokens'
+
+            # Binary-only archive
+            $binJson = Convert-ArchiveToText -ArchivePath $binZip -AsJson -Stdout -EstimateTokens | ConvertFrom-Json
+            $binJson.summary.estimatedContentTokens | Should -Be 0
+            $binJson.summary.estimatedTotalTokens | Should -BeGreaterThan 0
+            $binJson.inventory[0].estimatedTokens | Should -BeNullOrEmpty
+
+            # Partial success (exit code 2): failed file has null/- tokens and is excluded from content total
+            $partialRes = Convert-ArchiveToText -ArchivePath $partialZip -AsJson -FallbackEncodingCodePage 0 -EstimateTokens -PassThru
+            $partialRes.ExitCode | Should -Be 2
+            $partialParsed = [System.IO.File]::ReadAllText($partialRes.OutputPath, $utf8) | ConvertFrom-Json
+            $partialParsed.summary.exitCode | Should -Be 2
+            $partialParsed.summary.failed | Should -Be 1
+            ($partialParsed.inventory | Where-Object { $_.relativePath -eq 'broken.txt' }).estimatedTokens | Should -BeNullOrEmpty
+            $goodTokens = ($partialParsed.inventory | Where-Object { $_.relativePath -eq 'good.txt' }).estimatedTokens
+            $goodTokens | Should -BeGreaterThan 0
+            $partialParsed.summary.estimatedContentTokens | Should -Be $goodTokens
+
+            $partialText = Convert-ArchiveToText -ArchivePath $partialZip -Stdout -FallbackEncodingCodePage 0 -EstimateTokens
+            $LASTEXITCODE | Should -Be 2
+            $partialText | Should -Match '\[Failed\s*\] broken\.txt \| 7 B \| - \| - \|'
+        }
+
+        It 'Forwards -EstimateTokens and -TokenizerModel cleanly in ArchiveToText.ps1 across file banner, stdout, and stderr warnings' {
+            $zipPath = Join-Path $script:WorkDir 'CliTokens.zip'
+            $utf8 = [System.Text.UTF8Encoding]::new($false)
+
+            New-TestZipFromHashtables -ZipPath $zipPath -Entries @(
+                @{ Path = 'script.ps1'; Bytes = $utf8.GetBytes("Write-Output 'Token CLI test'`n") }
+            )
+
+            $pwshExe = (Get-Process -Id $PID).Path
+
+            function Invoke-TokenCliCaptured
+            {
+                param([string]$ArgumentLine)
+                $psi = [System.Diagnostics.ProcessStartInfo]::new()
+                $psi.FileName = $pwshExe
+                $psi.Arguments = $ArgumentLine
+                $psi.RedirectStandardOutput = $true
+                $psi.RedirectStandardError = $true
+                $psi.StandardOutputEncoding = $utf8
+                $psi.StandardErrorEncoding = $utf8
+                $psi.UseShellExecute = $false
+                $psi.CreateNoWindow = $true
+
+                $proc = [System.Diagnostics.Process]::Start($psi)
+                try
+                {
+                    $outTask = $proc.StandardOutput.ReadToEndAsync()
+                    $errTask = $proc.StandardError.ReadToEndAsync()
+                    $proc.WaitForExit()
+                    return [PSCustomObject]@{
+                        ExitCode = $proc.ExitCode
+                        StdOut   = $outTask.GetAwaiter().GetResult()
+                        StdErr   = $errTask.GetAwaiter().GetResult()
+                    }
+                }
+                finally
+                {
+                    $proc.Dispose()
+                }
+            }
+
+            # 1. File mode with -EstimateTokens prints the extra Token Estimate banner line
+            $runBanner = Invoke-TokenCliCaptured "-NoLogo -NoProfile -ExecutionPolicy Bypass -File `"$script:CliScriptPath`" `"$zipPath`" -EstimateTokens -TokenizerModel claude -Force"
+            $runBanner.ExitCode | Should -Be 0
+            $runBanner.StdErr | Should -BeNullOrEmpty
+            $runBanner.StdOut | Should -Match 'Token Estimate: Content=~\d+ \| Report=~\d+ \(Profile: claude\)'
+
+            # 2. File mode without -EstimateTokens omits the Token Estimate banner line
+            $runNoBanner = Invoke-TokenCliCaptured "-NoLogo -NoProfile -ExecutionPolicy Bypass -File `"$script:CliScriptPath`" `"$zipPath`" -Force"
+            $runNoBanner.ExitCode | Should -Be 0
+            $runNoBanner.StdOut | Should -Not -Match 'Token Estimate:'
+
+            # 3. JSON stdout mode with -EstimateTokens streams clean schemaVersion 1.1.0 JSON with zero banner pollution
+            $runStdout = Invoke-TokenCliCaptured "-NoLogo -NoProfile -ExecutionPolicy Bypass -File `"$script:CliScriptPath`" `"$zipPath`" -AsJson -Stdout -EstimateTokens -TokenizerModel o200k_base"
+            $runStdout.ExitCode | Should -Be 0
+            $runStdout.StdErr | Should -BeNullOrEmpty
+            $runStdout.StdOut | Should -Not -Match 'Token Estimate:'
+            $parsedStdout = $runStdout.StdOut | ConvertFrom-Json
+            $parsedStdout.schemaVersion | Should -Be '1.1.0'
+            $parsedStdout.summary.tokenizerModel | Should -Be 'o200k_base'
+            $parsedStdout.summary.estimatedContentTokens | Should -BeGreaterThan 0
+
+            # 4. JSON stdout mode with -TokenizerModel alone routes warning to stderr without corrupting stdout JSON
+            $runWarn = Invoke-TokenCliCaptured "-NoLogo -NoProfile -ExecutionPolicy Bypass -File `"$script:CliScriptPath`" `"$zipPath`" -AsJson -Stdout -TokenizerModel claude"
+            $runWarn.ExitCode | Should -Be 0
+            $runWarn.StdErr | Should -Match 'WARNING:.*TokenizerModel.*has no effect without -EstimateTokens'
+            $parsedWarn = $runWarn.StdOut | ConvertFrom-Json
+            $parsedWarn.schemaVersion | Should -Be '1.0.0'
+            ($null -eq $parsedWarn.summary.PSObject.Properties['tokenizerModel']) | Should -BeTrue
         }
     }
 
