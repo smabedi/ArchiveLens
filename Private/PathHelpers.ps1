@@ -145,3 +145,114 @@ function ConvertTo-ArchiveRelativePath
 
     return $norm.TrimStart('/')
 }
+
+function Get-GitHubDefaultOutputPath
+{
+    <#
+    .SYNOPSIS
+    Computes the default report path for a GitHub repository URL inside the current working directory
+    as <owner>-<repo>.<ext>.
+    #>
+    [CmdletBinding()]
+    param(
+        [Parameter(Mandatory = $true)]
+        [string]$Owner,
+
+        [Parameter(Mandatory = $true)]
+        [string]$Repo,
+
+        [Parameter()]
+        [string]$Extension = '.txt',
+
+        [Parameter()]
+        [string]$BaseDirectory = (Get-Location).ProviderPath
+    )
+
+    $normalizedExt = if ($Extension.StartsWith('.')) { $Extension } else { ".$Extension" }
+    $fileName = "$Owner-$Repo$normalizedExt"
+    return [System.IO.Path]::GetFullPath([System.IO.Path]::Combine($BaseDirectory, $fileName))
+}
+
+function Remove-ArchiveSingleRootPrefix
+{
+    <#
+    .SYNOPSIS
+    Strips a single common top-level wrapper folder (such as GitHub's owner-repo-<commit>/) from discovered
+    entry RelativePaths and any preloaded fast -ListOnly ignore entries so paths and root ignore rules
+    evaluate cleanly from repository root.
+    #>
+    [CmdletBinding()]
+    param(
+        [Parameter(Mandatory = $true)]
+        [AllowEmptyCollection()]
+        [object[]]$DiscoveredEntries,
+
+        [Parameter()]
+        [AllowNull()]
+        [AllowEmptyCollection()]
+        [object[]]$PreloadedArchiveIgnoreEntries = $null
+    )
+
+    if ($null -eq $DiscoveredEntries -or $DiscoveredEntries.Count -eq 0)
+    {
+        return $null
+    }
+
+    $relPaths = [System.Collections.Generic.List[string]]::new($DiscoveredEntries.Count)
+    foreach ($entry in $DiscoveredEntries)
+    {
+        if ($null -ne $entry -and -not [string]::IsNullOrWhiteSpace($entry.RelativePath))
+        {
+            $relPaths.Add([string]$entry.RelativePath)
+        }
+    }
+
+    $singleRoot = Get-ArchiveSingleRootPrefix -RelativePaths $relPaths.ToArray()
+    if ([string]::IsNullOrWhiteSpace($singleRoot))
+    {
+        return $null
+    }
+
+    $prefixWithSlash = "$singleRoot/"
+    $prefixLen = $prefixWithSlash.Length
+
+    foreach ($entry in $DiscoveredEntries)
+    {
+        if ($null -ne $entry -and -not [string]::IsNullOrEmpty($entry.RelativePath) -and
+                $entry.RelativePath.StartsWith($prefixWithSlash, [System.StringComparison]::OrdinalIgnoreCase))
+        {
+            $entry.RelativePath = $entry.RelativePath.Substring($prefixLen)
+        }
+    }
+
+    if ($null -ne $PreloadedArchiveIgnoreEntries)
+    {
+        foreach ($ignoreEntry in $PreloadedArchiveIgnoreEntries)
+        {
+            if ($null -eq $ignoreEntry)
+            {
+                continue
+            }
+
+            if (-not [string]::IsNullOrEmpty($ignoreEntry.RelativePath) -and
+                    $ignoreEntry.RelativePath.StartsWith($prefixWithSlash, [System.StringComparison]::OrdinalIgnoreCase))
+            {
+                $ignoreEntry.RelativePath = $ignoreEntry.RelativePath.Substring($prefixLen)
+            }
+
+            if (-not [string]::IsNullOrEmpty($ignoreEntry.BaseDir))
+            {
+                if ([string]::Equals($ignoreEntry.BaseDir, $singleRoot, [System.StringComparison]::OrdinalIgnoreCase))
+                {
+                    $ignoreEntry.BaseDir = ''
+                }
+                elseif ($ignoreEntry.BaseDir.StartsWith($prefixWithSlash, [System.StringComparison]::OrdinalIgnoreCase))
+                {
+                    $ignoreEntry.BaseDir = $ignoreEntry.BaseDir.Substring($prefixLen)
+                }
+            }
+        }
+    }
+
+    return $singleRoot
+}

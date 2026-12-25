@@ -5,6 +5,22 @@ All notable changes to **ArchiveLens** will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.9.0] - 2026-12-25
+
+### Added
+- Direct GitHub repository URL support in `-ArchivePath`, accepting public and private repositories via `https://github.com/owner/repo`, `https://github.com/owner/repo.git`, `https://github.com/owner/repo/tree/<ref>` (including branch names containing slashes such as `/tree/feat/oauth-flow`), and scheme-less `github.com/owner/repo` shorthand.
+- Dedicated `Private/GitHubClient.ps1` transport and authentication helper featuring strict HTTPS/host allowlisting (SSRF prevention), embedded-credential rejection (`user:pass@github.com`), additive TLS 1.2 enablement for Windows PowerShell 5.1, controlled redirect handling that never forwards `Authorization` headers to `codeload.github.com` or untrusted hosts, and streaming byte-limit enforcement tied to `-MaxTotalSizeMB`.
+- 4-tier GitHub authentication cascade: (1) `-GitHubToken` (`[SecureString]`) / `-GitHubTokenPlaintext` (alias `-GHToken`), (2) `$env:GITHUB_TOKEN` / `$env:GH_TOKEN`, (3) silent GitHub CLI auto-discovery (`gh auth token`), and (4) single-retry interactive `Read-Host -AsSecureString` PAT prompt on HTTP `401`/`404` when interactive.
+- Automatic stripping of GitHub's auto-generated `owner-repo-<commit>/` wrapper folder by default so relative paths and root `.archivelensignore` / `.gitignore` rules evaluate cleanly from repository root, with `[switch]$KeepRepoRootFolder` to preserve it on demand.
+- Smart current-working-directory default output naming (`<owner>-<repo>.txt` or `.json`) when `-OutputPath` is omitted for GitHub URLs, plus guaranteed cleanup of temporary `ArchiveLens_GitHub_<GUID>.zip` downloads in `finally`.
+- GitHub source metadata across all outputs: Text Section A emits `Source Repository`, `Source URL`, and optional `Git Ref` without pointing `Input Archive` at a deleted temp file; JSON output emits `schemaVersion` `"1.3.0"` with a structured `"source"` object (`provider`, `repository`, `url`, `ref`) while keeping local archive JSON at `"1.2.0"` unchanged; `-PassThru` adds `SourceRepository`, `SourceUrl`, and `SourceRef`.
+- Actionable HTTP and network error translation for `401` (invalid/expired token), `403` (rate limit with UTC reset timestamp, secondary rate limits, or missing PAT permissions), `404` (missing repo/ref or private repo), and timeouts/network failures.
+
+### Changed & Fixed
+- Decoupled Layer 3 host `.archivelensignore` discovery in `Private/IgnoreEngine.ps1` via `-HostIgnoreDirectory` so remote GitHub zipballs downloaded to `$env:TEMP` resolve host rules from the current working directory instead of `%TEMP%`.
+- Generalized `Resolve-ArchiveLensSecret` in `Private/CredentialHelpers.ps1` for ordered multi-environment-variable resolution and expanded `Remove-ArchiveLensSensitiveText` to scrub `Authorization` headers, GitHub PAT formats (`gh*_*`, `github_pat_*`), embedded URL credentials, and signed query tokens.
+- Hardened Section 2 interactive `-ArchivePath` prompting in `Public/Convert-ArchiveToText.ps1` to use `Test-ArchiveLensInteractiveAllowed`.
+
 ## [0.8.0] - 2026-12-25
 
 ### Added

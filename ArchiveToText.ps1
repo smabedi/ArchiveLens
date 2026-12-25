@@ -4,12 +4,13 @@ Command-line script wrapper for ArchiveLens (Convert-ArchiveToText).
 
 .DESCRIPTION
 Invoked by the Windows CMD launcher (ArchiveToText.cmd) or directly from PowerShell.
-Forwards arguments to Convert-ArchiveToText, expands comma-separated -ExcludePattern values for CMD usability,
-isolates warnings to stderr in -Stdout streaming mode, and propagates exit codes (0 = success, 1 = fatal error,
-2 = partial success).
+Forwards arguments to Convert-ArchiveToText, expands comma-separated -ExcludePattern and -IgnoreFile values
+for CMD usability, isolates warnings to stderr in -Stdout streaming mode, and propagates exit codes
+(0 = success, 1 = fatal error, 2 = partial success).
 
 .PARAMETER ArchivePath
-Path to the input archive (.zip, .rar, .7z, .tar, .gz, .tgz, .bz2, .xz, or .zst).
+Path to a local archive (.zip, .rar, .7z, .tar, .gz, .tgz, .bz2, .xz, or .zst) or a GitHub repository URL
+(e.g., https://github.com/owner/repo, https://github.com/owner/repo/tree/branch, or github.com/owner/repo).
 
 .PARAMETER OutputPath
 Destination report path (.txt or .json). Pass '-' to stream directly to stdout.
@@ -27,17 +28,28 @@ Optional SecureString password for decrypting encrypted .zip, .rar, or .7z archi
 Optional plaintext password convenience parameter (alias: -Pass) for headless scripts and CMD usage.
 For safer CI/CD usage, prefer -Password or the ARCHIVELENS_PASSWORD environment variable.
 
+.PARAMETER GitHubToken
+Optional SecureString GitHub Personal Access Token for private repositories or higher API rate limits.
+
+.PARAMETER GitHubTokenPlaintext
+Optional plaintext GitHub token convenience parameter (alias: -GHToken) for headless scripts and CMD usage.
+For safer usage, prefer -GitHubToken, GITHUB_TOKEN, GH_TOKEN, or GitHub CLI (gh auth login).
+
+.PARAMETER KeepRepoRootFolder
+Preserves GitHub's auto-generated owner-repo-<commit>/ wrapper folder instead of stripping it by default.
+
 .PARAMETER ExcludePattern
 One or more wildcard patterns to exclude. Accepts PowerShell string arrays or a quoted comma-separated string from CMD (e.g., "*.min.js,dist/*").
 
 .PARAMETER IgnoreFile
-Explicit custom ignore file path (.gitignore syntax), evaluated last with highest ignore-rule precedence.
+One or more ordered custom ignore file paths (.gitignore syntax), evaluated left-to-right with last-match-wins precedence.
+Pass '.' to load '.archivelensignore' from the current working directory. Accepts PowerShell string arrays or a quoted comma-separated string from CMD (e.g., "base.ignore,.,override.ignore").
 
 .PARAMETER UseGitIgnore
 Opt-in switch to also honor .gitignore files inside the archive (.archivelensignore rules take priority).
 
 .PARAMETER NoIgnoreFile
-Disables automatic discovery of archive-embedded and host-directory .archivelensignore files.
+Disables automatic discovery of archive-embedded .archivelensignore files.
 
 .PARAMETER CaseSensitiveIgnore
 Enables case-sensitive matching for ignore rules (case-insensitive by default on Windows).
@@ -52,15 +64,18 @@ Displays the ArchiveLens version and exits with code 0. Also triggered by --vers
 ArchiveToText "C:\Projects\MyRepo.zip" -UseGitIgnore -EstimateTokens
 
 .EXAMPLE
-ArchiveToText "C:\Projects\Secret.7z" -Pass "MyPassword" -Force
+ArchiveToText "https://github.com/owner/repo/tree/main" -IgnoreFile "base.ignore,." -EstimateTokens
 
 .EXAMPLE
-ArchiveToText "C:\Projects\MyRepo.zip" -ExcludePattern "*.min.js,dist/*" -AsJson -Stdout
+ArchiveToText "github.com/owner/private-repo" -GHToken "ghp_..." -AsJson -Stdout
+
+.EXAMPLE
+ArchiveToText "C:\Projects\Secret.7z" -Pass "MyPassword" -Force
 #>
 [System.Diagnostics.CodeAnalysis.SuppressMessageAttribute(
     'PSAvoidUsingPlainTextForPassword',
     '',
-    Justification = 'Intentional opt-in headless CLI/CMD convenience parameter forwarded to Convert-ArchiveToText; immediately converted to SecureString internally while -Password [SecureString] and ARCHIVELENS_PASSWORD remain preferred.'
+    Justification = 'Intentional opt-in headless CLI/CMD convenience parameters (-PasswordPlaintext, -GitHubTokenPlaintext) forwarded to Convert-ArchiveToText; immediately converted to SecureString internally while SecureString parameters, environment variables, and gh CLI remain preferred.'
 )]
 [CmdletBinding(SupportsShouldProcess = $true)]
 param(
@@ -90,6 +105,16 @@ param(
     [string]$PasswordPlaintext,
 
     [Parameter()]
+    [System.Security.SecureString]$GitHubToken,
+
+    [Parameter()]
+    [Alias('GHToken')]
+    [string]$GitHubTokenPlaintext,
+
+    [Parameter()]
+    [switch]$KeepRepoRootFolder,
+
+    [Parameter()]
     [switch]$IncludeGit,
 
     [Parameter()]
@@ -99,7 +124,7 @@ param(
     [string[]]$ExcludePattern = @(),
 
     [Parameter()]
-    [string]$IgnoreFile,
+    [string[]]$IgnoreFile = @(),
 
     [Parameter()]
     [switch]$UseGitIgnore,
@@ -186,12 +211,20 @@ try
         }
 
         $helpText = @"
-ArchiveLens v$cliVersion — Safe Archive-to-Text / JSON Inspector for LLMs & CI/CD
+ArchiveLens v$cliVersion — Safe Archive & GitHub Repo Inspector for LLMs & CI/CD
 
 USAGE:
-  ArchiveToText <ArchivePath> [OutputPath] [Options]
+  ArchiveToText <ArchivePath | GitHubUrl> [OutputPath] [Options]
   ArchiveToText /? | -h | --help | -Help
   ArchiveToText --version | -Version
+
+GITHUB REPOSITORY OPTIONS:
+  <GitHubUrl>                 https://github.com/owner/repo[.git] | .../tree/<ref> | github.com/owner/repo
+  -GitHubToken <SecureString> SecureString GitHub PAT (PowerShell; Tier 1 precedence)
+  -GitHubTokenPlaintext <Str> Plaintext GitHub PAT for headless scripts/CMD (alias: -GHToken)
+  GITHUB_TOKEN / GH_TOKEN     Environment variable authentication (Tier 2)
+  gh auth token               Automatic GitHub CLI authentication if installed (Tier 3)
+  -KeepRepoRootFolder         Preserve GitHub's owner-repo-<commit>/ wrapper folder
 
 OUTPUT & FORMAT OPTIONS:
   -AsJson                     Emit RFC 8259 UTF-8 JSON (defaults output to .json)
@@ -213,9 +246,11 @@ FILTERING & IGNORE OPTIONS:
   -ExcludeSensitive           Authoritatively exclude secrets (.env*, *.pem, *.key, id_rsa*, etc.)
   -ExcludePattern <Patterns>  Wildcard exclusions; in CMD pass a quoted comma-separated list
                               (e.g., -ExcludePattern "*.min.js,dist/*")
-  -IgnoreFile <Path>          Explicit .gitignore-syntax ignore file (highest ignore precedence)
+  -IgnoreFile <Paths>         One or more ordered .gitignore-syntax ignore files (last-match-wins);
+                              pass '.' for current directory '.archivelensignore'; in CMD pass a
+                              quoted comma-separated list (e.g., -IgnoreFile "base.ignore,.,extra.ignore")
   -UseGitIgnore               Also honor .gitignore files inside the archive (.archivelensignore wins)
-  -NoIgnoreFile               Disable auto-discovery of archive and host .archivelensignore files
+  -NoIgnoreFile               Disable auto-discovery of archive-embedded .archivelensignore files
   -CaseSensitiveIgnore        Enable case-sensitive ignore matching (case-insensitive by default)
 
 TOKEN ESTIMATION & LIMITS:
@@ -223,22 +258,22 @@ TOKEN ESTIMATION & LIMITS:
   -TokenizerModel <Profile>   heuristic (default) | cl100k_base | o200k_base | claude
   -SevenZipPath <Path>        Explicit path to 7z.exe for non-ZIP and encrypted ZIP formats
   -MaxFileSizeMB <1-500>      Max per-file text size in MB (default: 10)
-  -MaxTotalSizeMB <1-10000>   Max cumulative uncompressed size in MB (default: 250)
+  -MaxTotalSizeMB <1-10000>   Max cumulative download/uncompressed size in MB (default: 250)
   -MaxEntryCount <1-500000>   Max archive entries allowed (default: 10000)
   -FallbackEncodingCodePage   Fallback Windows code page (default: 1252; 0 disables)
-  -NoInteractive              Disable interactive Read-Host prompts (paths and passwords)
+  -NoInteractive              Disable interactive Read-Host prompts (paths, passwords, tokens)
 
 EXIT CODES:
   0  Success
-  1  Fatal error (missing file, wrong password, invalid arguments, safety limit, or I/O error)
+  1  Fatal error (missing file, auth/HTTP error, wrong password, invalid args, safety limit, or I/O error)
   2  Partial success (report generated, but one or more files failed decoding)
 
 EXAMPLES:
   ArchiveToText "C:\Projects\MyRepo.zip"
+  ArchiveToText "https://github.com/owner/repo" -UseGitIgnore -EstimateTokens
+  ArchiveToText "github.com/owner/repo/tree/feat/oauth-flow" -IgnoreFile "base.ignore,." -AsJson -Stdout
   ArchiveToText "C:\Projects\Encrypted.7z"
-  ArchiveToText "C:\Projects\MyRepo.zip" -UseGitIgnore -EstimateTokens -TokenizerModel o200k_base
   ArchiveToText "C:\Projects\MyRepo.zip" -ExcludePattern "*.min.js,dist/*" -Force
-  ArchiveToText "C:\Projects\MyRepo.zip" -AsJson -Stdout | jq ".summary"
 "@
         Write-Output $helpText
         exit 0
@@ -297,6 +332,18 @@ EXAMPLES:
     {
         $invokeParams['PasswordPlaintext'] = $PasswordPlaintext
     }
+    if ($PSBoundParameters.ContainsKey('GitHubToken'))
+    {
+        $invokeParams['GitHubToken'] = $GitHubToken
+    }
+    if ($PSBoundParameters.ContainsKey('GitHubTokenPlaintext'))
+    {
+        $invokeParams['GitHubTokenPlaintext'] = $GitHubTokenPlaintext
+    }
+    if ($KeepRepoRootFolder.IsPresent)
+    {
+        $invokeParams['KeepRepoRootFolder'] = $true
+    }
     if ($PSBoundParameters.ContainsKey('ExcludePattern'))
     {
         # Expand comma-separated values so Windows CMD users can pass -ExcludePattern "*.min.js,dist/*"
@@ -323,7 +370,30 @@ EXAMPLES:
     }
     if ($PSBoundParameters.ContainsKey('IgnoreFile'))
     {
-        $invokeParams['IgnoreFile'] = $IgnoreFile
+        # Expand comma-separated paths matching -ExcludePattern CMD convention while preserving literal existing files containing commas
+        $expandedIgnoreFiles = [System.Collections.Generic.List[string]]::new()
+        foreach ($rawIgnore in $IgnoreFile)
+        {
+            if ([string]::IsNullOrWhiteSpace($rawIgnore))
+            {
+                $expandedIgnoreFiles.Add('')
+                continue
+            }
+
+            $trimmedRaw = $rawIgnore.Trim().Trim('"').Trim("'")
+            if ($trimmedRaw.Contains(',') -and (Test-Path -LiteralPath $trimmedRaw -PathType Leaf))
+            {
+                $expandedIgnoreFiles.Add($trimmedRaw)
+                continue
+            }
+
+            foreach ($part in ($rawIgnore -split ','))
+            {
+                $trimmedPart = $part.Trim()
+                $expandedIgnoreFiles.Add($trimmedPart)
+            }
+        }
+        $invokeParams['IgnoreFile'] = $expandedIgnoreFiles.ToArray()
     }
     if ($UseGitIgnore.IsPresent)
     {
@@ -427,6 +497,18 @@ EXAMPLES:
     {
         $outputDisplay = if ([string]::IsNullOrWhiteSpace($summary.OutputPath)) { '(Console Only - Not Saved)' } else { $summary.OutputPath }
         Write-Host ("ArchiveLens v{0}: {1}" -f $summary.Version, $summary.Status)
+        if (-not [string]::IsNullOrWhiteSpace($summary.SourceRepository))
+        {
+            $repoDisplay = if (-not [string]::IsNullOrWhiteSpace($summary.SourceRef))
+            {
+                "{0} (ref: {1})" -f $summary.SourceRepository, $summary.SourceRef
+            }
+            else
+            {
+                $summary.SourceRepository
+            }
+            Write-Host ("Source Repo   : {0}" -f $repoDisplay)
+        }
         if ($summary.IsEncrypted)
         {
             $encBanner = if ($summary.WasDecrypted) { 'Encrypted (Decrypted successfully)' } else { 'Encrypted (Metadata only; not decrypted)' }

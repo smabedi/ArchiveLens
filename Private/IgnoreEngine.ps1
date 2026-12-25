@@ -881,7 +881,7 @@ function ConvertFrom-ArchiveLensIgnoreContent
         [string]$BaseDir = '',
 
         [Parameter(Mandatory = $true)]
-        [ValidateSet('ArchiveIgnore', 'HostIgnore', 'ExplicitIgnore', 'GitIgnore')]
+        [ValidateSet('ArchiveIgnore', 'ExplicitIgnore', 'GitIgnore')]
         [string]$SourceType,
 
         [Parameter(Mandatory = $true)]
@@ -990,7 +990,7 @@ function ConvertFrom-ArchiveLensIgnoreContent
         }
 
         # 6. Split into segments and collapse redundant consecutive '**'
-        $rawSegments = $pattern.Split([char]'/', [System.StringSplitOptions]::RemoveEmptyEntries)
+        $rawSegments = $pattern.Split([char[]]@('/'), [System.StringSplitOptions]::RemoveEmptyEntries)
         if ($rawSegments.Length -eq 0)
         {
             continue
@@ -1038,10 +1038,11 @@ function Format-ArchiveLensIgnoreReason
         'ArchiveIgnore' {
             return "Excluded by .archivelensignore rule ('$($Rule.RawRule)')"
         }
-        'HostIgnore' {
-            return "Excluded by .archivelensignore rule ('$($Rule.RawRule)'; host directory)"
-        }
         'ExplicitIgnore' {
+            if (-not [string]::IsNullOrWhiteSpace($Rule.SourceLabel))
+            {
+                return "Excluded by .archivelensignore rule ('$($Rule.RawRule)'; -IgnoreFile: $($Rule.SourceLabel))"
+            }
             return "Excluded by .archivelensignore rule ('$($Rule.RawRule)'; -IgnoreFile)"
         }
         'GitIgnore' {
@@ -1064,14 +1065,15 @@ function New-ArchiveLensIgnoreRuleSet
     Discovers, validates, and compiles ignore rules in strict precedence order:
       1. Archive .gitignore files (only when -UseGitIgnore is set, shallowest to deepest)
       2. Archive root (or single-root wrapper) .archivelensignore (unless -NoIgnoreFile)
-      3. Host directory .archivelensignore (unless -NoIgnoreFile)
-      4. Explicit -IgnoreFile (always applied last)
+      3. Explicit -IgnoreFile entries in exact left-to-right order (always applied last)
     Returns $null when zero rules are active.
     #>
     [CmdletBinding()]
     param(
-        [Parameter(Mandatory = $true)]
-        [string]$ResolvedArchivePath,
+        [Parameter()]
+        [AllowNull()]
+        [AllowEmptyString()]
+        [string]$ResolvedArchivePath = '',
 
         [Parameter()]
         [AllowEmptyCollection()]
@@ -1094,11 +1096,8 @@ function New-ArchiveLensIgnoreRuleSet
 
         [Parameter()]
         [AllowNull()]
-        [string]$ExplicitIgnoreFilePath = $null,
-
-        [Parameter()]
-        [AllowNull()]
-        [string]$PrevalidatedExplicitIgnoreContent = $null,
+        [AllowEmptyCollection()]
+        [object[]]$ExplicitIgnoreFiles = $null,
 
         [Parameter()]
         [switch]$CaseSensitiveIgnore,
@@ -1163,7 +1162,7 @@ function New-ArchiveLensIgnoreRuleSet
         if ($skippedEmbedded.Count -gt 0)
         {
             $foundSummary = ($skippedEmbedded | Select-Object -Unique) -join ', '
-            Write-Warning "Archive-embedded ignore file(s) ($foundSummary) detected in $ArchiveFormat archive during fast -ListOnly scan. Pass -DeepScan to evaluate archive-embedded ignore rules for 7-Zip formats (host directory .archivelensignore and -IgnoreFile still apply)."
+            Write-Warning "Archive-embedded ignore file(s) ($foundSummary) detected in $ArchiveFormat archive during fast -ListOnly scan. Pass -DeepScan to evaluate archive-embedded ignore rules for 7-Zip formats (explicit -IgnoreFile rules still apply)."
         }
     }
     elseif ($null -ne $PreloadedArchiveIgnoreEntries)
@@ -1186,7 +1185,7 @@ function New-ArchiveLensIgnoreRuleSet
 
         if ($UseGitIgnore -and $gitEntries.Count -gt 0)
         {
-            $sortedGit = @($gitEntries | Sort-Object -Property @{ Expression = { ($_.BaseDir.Split([char]'/', [System.StringSplitOptions]::RemoveEmptyEntries)).Count } }, @{ Expression = { $_.RelativePath } } -Culture 'en-US')
+            $sortedGit = @($gitEntries | Sort-Object -Property @{ Expression = { ($_.BaseDir.Split([char[]]@('/'), [System.StringSplitOptions]::RemoveEmptyEntries)).Count } }, @{ Expression = { $_.RelativePath } } -Culture 'en-US')
             foreach ($ge in $sortedGit)
             {
                 if (-not [string]::IsNullOrWhiteSpace($ge.ReadError))
@@ -1309,51 +1308,60 @@ function New-ArchiveLensIgnoreRuleSet
         }
     }
 
-    # 2. Layer 3: Host directory .archivelensignore (unless -NoIgnoreFile)
-    if (-not $NoIgnoreFile)
+    # 2. Layer 3: Explicit -IgnoreFile entries (always applied last in exact left-to-right order)
+    if ($null -ne $ExplicitIgnoreFiles -and $ExplicitIgnoreFiles.Count -gt 0)
     {
-        $archiveDir = [System.IO.Path]::GetDirectoryName($ResolvedArchivePath)
-        if (-not [string]::IsNullOrWhiteSpace($archiveDir))
+        foreach ($explicitItem in $ExplicitIgnoreFiles)
         {
-            $hostIgnorePath = Join-Path -Path $archiveDir -ChildPath '.archivelensignore'
-            if (Test-Path -LiteralPath $hostIgnorePath -PathType Leaf)
+            if ($null -eq $explicitItem)
             {
-                $hostRead = Read-ArchiveLensIgnoreFileFromDisk -FilePath $hostIgnorePath
-                if (-not $hostRead.Success)
-                {
-                    Write-Warning "Skipping host directory .archivelensignore '$hostIgnorePath': $($hostRead.Error)"
-                }
-                else
-                {
-                    $parsed = ConvertFrom-ArchiveLensIgnoreContent -Content $hostRead.Text -BaseDir '' -SourceType 'HostIgnore' -SourceLabel 'host directory'
-                    foreach ($r in $parsed) { $allRules.Add($r) }
-                    $loadedSources.Add("host:$hostIgnorePath")
-                }
+                continue
             }
-        }
-    }
 
-    # 3. Layer 4: Explicit -IgnoreFile (always applied last)
-    if (-not [string]::IsNullOrWhiteSpace($ExplicitIgnoreFilePath))
-    {
-        $explicitContent = $PrevalidatedExplicitIgnoreContent
-        if ($null -eq $explicitContent)
-        {
-            $explicitRead = Read-ArchiveLensIgnoreFileFromDisk -FilePath $ExplicitIgnoreFilePath
-            if (-not $explicitRead.Exists)
-            {
-                throw [System.IO.FileNotFoundException]::new("Explicit ignore file not found at '$ExplicitIgnoreFilePath'.", $ExplicitIgnoreFilePath)
-            }
-            if (-not $explicitRead.Success)
-            {
-                throw [System.IO.InvalidDataException]::new("Explicit -IgnoreFile '$ExplicitIgnoreFilePath' is invalid: $($explicitRead.Error)")
-            }
-            $explicitContent = $explicitRead.Text
-        }
+            $itemPath = $null
+            $itemLabel = $null
+            $itemContent = $null
 
-        $parsed = ConvertFrom-ArchiveLensIgnoreContent -Content $explicitContent -BaseDir '' -SourceType 'ExplicitIgnore' -SourceLabel '-IgnoreFile'
-        foreach ($r in $parsed) { $allRules.Add($r) }
-        $loadedSources.Add("explicit:$ExplicitIgnoreFilePath")
+            if ($explicitItem -is [string])
+            {
+                $itemPath = [string]$explicitItem
+                $itemLabel = [System.IO.Path]::GetFileName($itemPath)
+            }
+            else
+            {
+                $itemPath = [string]$explicitItem.Path
+                $itemLabel = if (-not [string]::IsNullOrWhiteSpace([string]$explicitItem.Label)) { [string]$explicitItem.Label } else { [System.IO.Path]::GetFileName($itemPath) }
+                $itemContent = $explicitItem.Content
+            }
+
+            if ([string]::IsNullOrWhiteSpace($itemPath))
+            {
+                continue
+            }
+
+            if ($null -eq $itemContent)
+            {
+                if (Test-Path -LiteralPath $itemPath -PathType Container)
+                {
+                    throw [System.ArgumentException]::new("Explicit -IgnoreFile '$itemPath' points to a directory, not a file.")
+                }
+
+                $explicitRead = Read-ArchiveLensIgnoreFileFromDisk -FilePath $itemPath
+                if (-not $explicitRead.Exists)
+                {
+                    throw [System.IO.FileNotFoundException]::new("Explicit ignore file not found at '$itemPath'.", $itemPath)
+                }
+                if (-not $explicitRead.Success)
+                {
+                    throw [System.IO.InvalidDataException]::new("Explicit -IgnoreFile '$itemPath' is invalid: $($explicitRead.Error)")
+                }
+                $itemContent = $explicitRead.Text
+            }
+
+            $parsed = ConvertFrom-ArchiveLensIgnoreContent -Content $itemContent -BaseDir '' -SourceType 'ExplicitIgnore' -SourceLabel $itemLabel
+            foreach ($r in $parsed) { $allRules.Add($r) }
+            $loadedSources.Add("explicit:$itemPath")
+        }
     }
 
     if ($allRules.Count -eq 0)
