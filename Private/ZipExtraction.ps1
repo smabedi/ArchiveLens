@@ -1,4 +1,154 @@
-﻿function Read-ZipEntryBytesBounded
+﻿function Test-ZipArchiveEncrypted
+{
+    <#
+    .SYNOPSIS
+    Deterministically detects whether a ZIP archive contains any encrypted entries (ZipCrypto or WinZip AES-128/192/256)
+    by inspecting Central Directory General Purpose Bit Flags (bit 0 / bit 6) and Compression Method 99 (supports ZIP64).
+    Returns $false if the archive is unencrypted or cannot be parsed as a valid ZIP (letting ZipFile.OpenRead report corruption).
+    #>
+    [CmdletBinding()]
+    param(
+        [Parameter(Mandatory = $true)]
+        [string]$ArchivePath
+    )
+
+    $fs = $null
+    try
+    {
+        $fs = [System.IO.File]::Open($ArchivePath, [System.IO.FileMode]::Open, [System.IO.FileAccess]::Read, [System.IO.FileShare]::Read)
+        [long]$fileLen = $fs.Length
+        if ($fileLen -lt 22L)
+        {
+            return $false
+        }
+
+        # 1. Locate End of Central Directory (EOCD: 0x06054B50) scanning backwards within max comment range (65557 bytes)
+        $tailLen = [int][Math]::Min($fileLen, 65557L)
+        [long]$tailStart = $fileLen - $tailLen
+        [void]$fs.Seek($tailStart, [System.IO.SeekOrigin]::Begin)
+
+        $tailBuf = New-Object byte[] $tailLen
+        $offset = 0
+        while ($offset -lt $tailLen)
+        {
+            $read = $fs.Read($tailBuf, $offset, $tailLen - $offset)
+            if ($read -le 0) { break }
+            $offset += $read
+        }
+        if ($offset -lt 22)
+        {
+            return $false
+        }
+
+        $eocdOffsetInBuf = -1
+        [long]$eocdFilePos = -1L
+        for ($i = $offset - 22; $i -ge 0; $i--)
+        {
+            if ($tailBuf[$i] -eq 0x50 -and $tailBuf[$i + 1] -eq 0x4B -and $tailBuf[$i + 2] -eq 0x05 -and $tailBuf[$i + 3] -eq 0x06)
+            {
+                $commentLen = [int][BitConverter]::ToUInt16($tailBuf, $i + 20)
+                if (($offset - $i - 22) -eq $commentLen)
+                {
+                    $eocdOffsetInBuf = $i
+                    $eocdFilePos = $tailStart + $i
+                    break
+                }
+            }
+        }
+
+        if ($eocdOffsetInBuf -lt 0)
+        {
+            return $false
+        }
+
+        [long]$totalEntries = [long][BitConverter]::ToUInt16($tailBuf, $eocdOffsetInBuf + 10)
+        [long]$cdSize = [long][BitConverter]::ToUInt32($tailBuf, $eocdOffsetInBuf + 12)
+        [long]$cdOffset = [long][BitConverter]::ToUInt32($tailBuf, $eocdOffsetInBuf + 16)
+
+        # 2. Resolve ZIP64 EOCD Locator (0x07064B50) and ZIP64 EOCD (0x06064B50) if standard fields overflow
+        if (($totalEntries -eq 0xFFFFL -or $cdSize -eq 0xFFFFFFFFL -or $cdOffset -eq 0xFFFFFFFFL) -and $eocdFilePos -ge 20L)
+        {
+            [void]$fs.Seek($eocdFilePos - 20L, [System.IO.SeekOrigin]::Begin)
+            $locBuf = New-Object byte[] 20
+            if ($fs.Read($locBuf, 0, 20) -eq 20 -and
+                    $locBuf[0] -eq 0x50 -and $locBuf[1] -eq 0x4B -and $locBuf[2] -eq 0x06 -and $locBuf[3] -eq 0x07)
+            {
+                [long]$z64Offset = [long][BitConverter]::ToUInt64($locBuf, 8)
+                if ($z64Offset -ge 0L -and ($z64Offset + 56L) -le $fileLen)
+                {
+                    [void]$fs.Seek($z64Offset, [System.IO.SeekOrigin]::Begin)
+                    $z64Buf = New-Object byte[] 56
+                    if ($fs.Read($z64Buf, 0, 56) -eq 56 -and
+                            $z64Buf[0] -eq 0x50 -and $z64Buf[1] -eq 0x4B -and $z64Buf[2] -eq 0x06 -and $z64Buf[3] -eq 0x06)
+                    {
+                        if ($totalEntries -eq 0xFFFFL) { $totalEntries = [long][BitConverter]::ToUInt64($z64Buf, 32) }
+                        if ($cdSize -eq 0xFFFFFFFFL) { $cdSize = [long][BitConverter]::ToUInt64($z64Buf, 40) }
+                        if ($cdOffset -eq 0xFFFFFFFFL) { $cdOffset = [long][BitConverter]::ToUInt64($z64Buf, 48) }
+                    }
+                }
+            }
+        }
+
+        if ($cdOffset -lt 0L -or $cdSize -lt 0L -or ($cdOffset + $cdSize) -gt $fileLen)
+        {
+            return $false
+        }
+
+        # 3. Inspect Central Directory File Headers (0x02014B50) for encryption bit flags or WinZip AES method 99
+        [void]$fs.Seek($cdOffset, [System.IO.SeekOrigin]::Begin)
+        [long]$cdEnd = $cdOffset + $cdSize
+        $hdr = New-Object byte[] 46
+        [long]$entriesScanned = 0L
+
+        while (($fs.Position + 46L) -le $cdEnd -and ($totalEntries -eq 0L -or $entriesScanned -lt $totalEntries))
+        {
+            if ($fs.Read($hdr, 0, 46) -ne 46)
+            {
+                break
+            }
+
+            if ($hdr[0] -ne 0x50 -or $hdr[1] -ne 0x4B -or $hdr[2] -ne 0x01 -or $hdr[3] -ne 0x02)
+            {
+                break
+            }
+
+            $gpFlags = [int][BitConverter]::ToUInt16($hdr, 8)
+            $compMethod = [int][BitConverter]::ToUInt16($hdr, 10)
+            if ((($gpFlags -band 0x0001) -ne 0) -or (($gpFlags -band 0x0040) -ne 0) -or ($compMethod -eq 99))
+            {
+                return $true
+            }
+
+            $nameLen = [long][BitConverter]::ToUInt16($hdr, 28)
+            $extraLen = [long][BitConverter]::ToUInt16($hdr, 30)
+            $entryCommentLen = [long][BitConverter]::ToUInt16($hdr, 32)
+            [long]$skip = $nameLen + $extraLen + $entryCommentLen
+
+            if (($fs.Position + $skip) -gt $cdEnd)
+            {
+                break
+            }
+
+            [void]$fs.Seek($skip, [System.IO.SeekOrigin]::Current)
+            $entriesScanned++
+        }
+
+        return $false
+    }
+    catch
+    {
+        return $false
+    }
+    finally
+    {
+        if ($null -ne $fs)
+        {
+            $fs.Dispose()
+        }
+    }
+}
+
+function Read-ZipEntryBytesBounded
 {
     <#
     .SYNOPSIS

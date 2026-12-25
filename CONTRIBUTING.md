@@ -26,6 +26,7 @@ ArchiveLens/
 │   └── Uninstall-ArchiveLens.ps1
 ├── Private/                  # Internal domain-grouped helpers (never exported)
 │   ├── ArchiveFormats.ps1
+│   ├── CredentialHelpers.ps1
 │   ├── FileClassification.ps1
 │   ├── IgnoreEngine.ps1
 │   ├── LifecycleHelpers.ps1

@@ -13,7 +13,7 @@ if ($PSVersionTable.PSVersion.Major -ge 6)
 
 $script:ModuleRoot = $PSScriptRoot
 
-$script:ModuleVersion = '0.7.0'
+$script:ModuleVersion = '0.8.0'
 $manifestPath = Join-Path -Path $script:ModuleRoot -ChildPath 'ArchiveLens.psd1'
 if (Test-Path -LiteralPath $manifestPath -PathType Leaf)
 {

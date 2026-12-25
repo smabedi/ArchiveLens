@@ -20,6 +20,13 @@ Emits deterministic UTF-8 (no BOM) JSON instead of the text report.
 .PARAMETER Stdout
 Streams the generated report directly to stdout without creating a file on disk.
 
+.PARAMETER Password
+Optional SecureString password for decrypting encrypted .zip, .rar, or .7z archives.
+
+.PARAMETER PasswordPlaintext
+Optional plaintext password convenience parameter (alias: -Pass) for headless scripts and CMD usage.
+For safer CI/CD usage, prefer -Password or the ARCHIVELENS_PASSWORD environment variable.
+
 .PARAMETER ExcludePattern
 One or more wildcard patterns to exclude. Accepts PowerShell string arrays or a quoted comma-separated string from CMD (e.g., "*.min.js,dist/*").
 
@@ -45,8 +52,16 @@ Displays the ArchiveLens version and exits with code 0. Also triggered by --vers
 ArchiveToText "C:\Projects\MyRepo.zip" -UseGitIgnore -EstimateTokens
 
 .EXAMPLE
+ArchiveToText "C:\Projects\Secret.7z" -Pass "MyPassword" -Force
+
+.EXAMPLE
 ArchiveToText "C:\Projects\MyRepo.zip" -ExcludePattern "*.min.js,dist/*" -AsJson -Stdout
 #>
+[System.Diagnostics.CodeAnalysis.SuppressMessageAttribute(
+    'PSAvoidUsingPlainTextForPassword',
+    '',
+    Justification = 'Intentional opt-in headless CLI/CMD convenience parameter forwarded to Convert-ArchiveToText; immediately converted to SecureString internally while -Password [SecureString] and ARCHIVELENS_PASSWORD remain preferred.'
+)]
 [CmdletBinding(SupportsShouldProcess = $true)]
 param(
     [Parameter(Position = 0)]
@@ -66,6 +81,13 @@ param(
 
     [Parameter()]
     [string]$SevenZipPath,
+
+    [Parameter()]
+    [System.Security.SecureString]$Password,
+
+    [Parameter()]
+    [Alias('Pass')]
+    [string]$PasswordPlaintext,
 
     [Parameter()]
     [switch]$IncludeGit,
@@ -179,6 +201,13 @@ OUTPUT & FORMAT OPTIONS:
   -SaveReport                 Save -ListOnly inventory report to -OutputPath
   -Force                      Overwrite existing output file
 
+ENCRYPTION & PASSWORD OPTIONS:
+  -Password <SecureString>    SecureString password (PowerShell; highest precedence)
+  -PasswordPlaintext <String> Plaintext password for headless scripts/CMD (alias: -Pass)
+  ARCHIVELENS_PASSWORD        Environment variable fallback (safer for CI/CMD)
+                              Precedence: -Password -> -PasswordPlaintext -> ARCHIVELENS_PASSWORD
+                              -> interactive prompt (up to 3 attempts unless -NoInteractive)
+
 FILTERING & IGNORE OPTIONS:
   -IncludeGit                 Include files inside .git/ directories (excluded by default)
   -ExcludeSensitive           Authoritatively exclude secrets (.env*, *.pem, *.key, id_rsa*, etc.)
@@ -192,20 +221,21 @@ FILTERING & IGNORE OPTIONS:
 TOKEN ESTIMATION & LIMITS:
   -EstimateTokens             Add approximate per-file, content, and report LLM token counts
   -TokenizerModel <Profile>   heuristic (default) | cl100k_base | o200k_base | claude
-  -SevenZipPath <Path>        Explicit path to 7z.exe for non-ZIP formats
+  -SevenZipPath <Path>        Explicit path to 7z.exe for non-ZIP and encrypted ZIP formats
   -MaxFileSizeMB <1-500>      Max per-file text size in MB (default: 10)
   -MaxTotalSizeMB <1-10000>   Max cumulative uncompressed size in MB (default: 250)
   -MaxEntryCount <1-500000>   Max archive entries allowed (default: 10000)
   -FallbackEncodingCodePage   Fallback Windows code page (default: 1252; 0 disables)
-  -NoInteractive              Disable Read-Host prompts when ArchivePath is omitted
+  -NoInteractive              Disable interactive Read-Host prompts (paths and passwords)
 
 EXIT CODES:
   0  Success
-  1  Fatal error (missing file, invalid arguments, safety limit, or I/O error)
+  1  Fatal error (missing file, wrong password, invalid arguments, safety limit, or I/O error)
   2  Partial success (report generated, but one or more files failed decoding)
 
 EXAMPLES:
   ArchiveToText "C:\Projects\MyRepo.zip"
+  ArchiveToText "C:\Projects\Encrypted.7z"
   ArchiveToText "C:\Projects\MyRepo.zip" -UseGitIgnore -EstimateTokens -TokenizerModel o200k_base
   ArchiveToText "C:\Projects\MyRepo.zip" -ExcludePattern "*.min.js,dist/*" -Force
   ArchiveToText "C:\Projects\MyRepo.zip" -AsJson -Stdout | jq ".summary"
@@ -258,6 +288,14 @@ EXAMPLES:
     if ($PSBoundParameters.ContainsKey('SevenZipPath'))
     {
         $invokeParams['SevenZipPath'] = $SevenZipPath
+    }
+    if ($PSBoundParameters.ContainsKey('Password'))
+    {
+        $invokeParams['Password'] = $Password
+    }
+    if ($PSBoundParameters.ContainsKey('PasswordPlaintext'))
+    {
+        $invokeParams['PasswordPlaintext'] = $PasswordPlaintext
     }
     if ($PSBoundParameters.ContainsKey('ExcludePattern'))
     {
@@ -389,6 +427,11 @@ EXAMPLES:
     {
         $outputDisplay = if ([string]::IsNullOrWhiteSpace($summary.OutputPath)) { '(Console Only - Not Saved)' } else { $summary.OutputPath }
         Write-Host ("ArchiveLens v{0}: {1}" -f $summary.Version, $summary.Status)
+        if ($summary.IsEncrypted)
+        {
+            $encBanner = if ($summary.WasDecrypted) { 'Encrypted (Decrypted successfully)' } else { 'Encrypted (Metadata only; not decrypted)' }
+            Write-Host ("Encryption    : {0}" -f $encBanner)
+        }
         Write-Host ("Output Report : {0}" -f $outputDisplay)
         Write-Host ("Summary Counts: Discovered={0} | Included={1} | Skipped={2} | Excluded={3} | Failed={4}" -f `
             $summary.DiscoveredCount, $summary.IncludedCount, $summary.SkippedCount, $summary.ExcludedCount, $summary.FailedCount)
