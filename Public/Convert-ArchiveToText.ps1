@@ -5,7 +5,7 @@
     Extracts a supported archive (.zip, .rar, .7z, .tar, .gz, .tgz, .bz2, .xz, .zst) safely and generates a self-contained UTF-8 text or structured JSON inspection report.
 
     .DESCRIPTION
-    Convert-ArchiveToText (ArchiveLens) inspects archives (.zip, .rar, .7z, .tar, .gz, .tgz, .bz2, .xz, .zst, including compound .tar.gz, .tar.bz2, .tar.xz, and .tar.zst archives)
+    Convert-ArchiveToText (ArchiveLens) inspects archives (.zip, .rar, .7z, .tar, .gz, .tgz, .bz2, .xz, .zst, including compound .tar.gz, .tar.bz2, .tar.xz, and .tar.zst archives, as well as password-protected .zip, .rar, and .7z archives)
     for LLM context preparation, automated CI/CD pipelines, code review, and archival auditing.
     It safely extracts the archive to an isolated temporary directory, classifies all discovered files using BOM detection, binary signatures,
     strict UTF-8/UTF-16/UTF-32 decoding, and control-character heuristics, and writes a deterministic text or RFC 8259 JSON report to disk or stdout.
@@ -26,7 +26,13 @@
     Works consistently across PowerShell 5.1, PowerShell 7+, and Windows CMD pipelines. Cannot be combined with -OutputPath (file path), -SaveReport, or -PassThru.
 
     .PARAMETER SevenZipPath
-    Optional explicit path to 7z.exe (used for .rar, .7z, .tar, .gz, .tgz, .bz2, .xz, and .zst extraction). If omitted, ArchiveLens searches PATH, Program Files, and the Windows Registry.
+    Optional explicit path to 7z.exe (used for .rar, .7z, .tar, .gz, .tgz, .bz2, .xz, .zst, and encrypted .zip extraction). If omitted, ArchiveLens searches PATH, Program Files, and the Windows Registry.
+
+    .PARAMETER Password
+    Optional SecureString password used to decrypt password-protected .zip, .rar, and .7z archives. Highest credential precedence (overrides -PasswordPlaintext and $env:ARCHIVELENS_PASSWORD).
+
+    .PARAMETER PasswordPlaintext
+    Optional plaintext password convenience parameter (alias: -Pass) for headless scripts and Windows CMD invocations. Immediately converted to a SecureString internally; for safer CI/CD usage prefer -Password or the ARCHIVELENS_PASSWORD environment variable.
 
     .PARAMETER IncludeGit
     Includes files inside .git directories. By default, .git directories are excluded and recorded in the inventory as Excluded.
@@ -79,10 +85,10 @@
     Specifying -TokenizerModel without -EstimateTokens emits a warning and has no effect.
 
     .PARAMETER NoInteractive
-    Prevents interactive Read-Host prompts when ArchivePath is omitted.
+    Prevents interactive Read-Host prompts when ArchivePath is omitted or when an encrypted archive requires a password.
 
     .PARAMETER PassThru
-    Returns a structured PSCustomObject containing summary statistics, exit code, output format, and output path. Cannot be combined with stdout streaming.
+    Returns a structured PSCustomObject containing summary statistics, encryption status, exit code, output format, and output path. Cannot be combined with stdout streaming.
 
     .PARAMETER Force
     Overwrites OutputPath if the destination file already exists.
@@ -91,6 +97,12 @@
     Convert-ArchiveToText "C:\Projects\Example.zip"
 
     Extracts Example.zip and writes the text report to C:\Projects\Example.txt.
+
+    .EXAMPLE
+    $pw = Read-Host -AsSecureString "Archive password"
+    Convert-ArchiveToText "C:\Backups\Encrypted.7z" -Password $pw -Force
+
+    Decrypts a password-protected .7z archive using a SecureString and writes the report.
 
     .EXAMPLE
     Convert-ArchiveToText "C:\Projects\Example.zip" -Stdout | Set-Clipboard
@@ -125,10 +137,15 @@
     .EXAMPLE
     Convert-ArchiveToText "C:\Projects\Example.zip" -ListOnly -AsJson -EstimateTokens | ConvertFrom-Json
 
-    Performs a fast dry-run JSON scan with size-based token approximations and streams schemaVersion 1.1.0 JSON to stdout.
+    Performs a fast dry-run JSON scan with size-based token approximations and streams schemaVersion 1.2.0 JSON to stdout.
     #>
-    [CmdletBinding(SupportsShouldProcess = $true, ConfirmImpact = 'Medium')]
-    param(
+    [System.Diagnostics.CodeAnalysis.SuppressMessageAttribute(
+            'PSAvoidUsingPlainTextForPassword',
+            '',
+            Justification = 'Intentional opt-in headless CLI/CMD convenience parameter; immediately converted to SecureString internally while -Password [SecureString] and ARCHIVELENS_PASSWORD remain preferred.'
+        )]
+        [CmdletBinding(SupportsShouldProcess = $true, ConfirmImpact = 'Medium')]
+        param(
         [Parameter(Position = 0)]
         [AllowEmptyString()]
         [string]$ArchivePath,
@@ -146,6 +163,13 @@
 
         [Parameter()]
         [string]$SevenZipPath,
+
+        [Parameter()]
+        [System.Security.SecureString]$Password,
+
+        [Parameter()]
+        [Alias('Pass')]
+        [string]$PasswordPlaintext,
 
         [Parameter()]
         [switch]$IncludeGit,
@@ -215,6 +239,7 @@
     $stagingReportPath = $null
     $sectionDTempPath = $null
     $tempExtractDir = $null
+    $secretHandle = $null
 
     $isListOnly = $ListOnly.IsPresent
     $isDeepScan = $DeepScan.IsPresent
@@ -273,7 +298,7 @@
         Write-Warning "The -TokenizerModel parameter ('$TokenizerModel') has no effect without -EstimateTokens. Supply -EstimateTokens to enable token estimation."
     }
 
-# 2. Resolve and validate ArchivePath and optional explicit IgnoreFile (prompting interactively if omitted)
+    # 2. Resolve and validate ArchivePath and optional explicit IgnoreFile (prompting interactively if omitted)
     $promptedInteractively = $false
     if ([string]::IsNullOrWhiteSpace($ArchivePath))
     {
@@ -355,9 +380,7 @@
         $prevalidatedExplicitIgnoreContent = $explicitIgnoreCheck.Text
     }
 
-    $archiveFormat = $formatInfo.Format
-
-    # 3. Resolve and validate OutputPath when writing to disk
+    # 3. Resolve and validate OutputPath when writing to disk, and pre-check 7-Zip availability
     $resolvedOutputPath = $null
     $outputDirectory = $null
 
@@ -454,13 +477,29 @@
         }
     }
 
-    # Pre-check 7-Zip availability if required by archive format
-    if ($formatInfo.RequiresSevenZip)
+    # Detect encrypted ZIP archives deterministically and route them through 7-Zip
+    $isZipPreDetectedEncrypted = $false
+    if (-not $formatInfo.RequiresSevenZip -and $formatInfo.Format -eq 'ZIP')
+    {
+        $isZipPreDetectedEncrypted = Test-ZipArchiveEncrypted -ArchivePath $resolvedArchivePath
+    }
+
+    $useSevenZipForArchive = $formatInfo.RequiresSevenZip -or $isZipPreDetectedEncrypted
+
+    # Pre-check 7-Zip availability when required by archive format or encrypted ZIP decryption
+    if ($useSevenZipForArchive)
     {
         $sevenZipExe = Find-SevenZipExecutable -ExplicitPath $SevenZipPath
         if ([string]::IsNullOrWhiteSpace($sevenZipExe))
         {
-            $errMsg = "$archiveFormat archive support requires 7-Zip (7z.exe), which was not found on PATH or in standard installation directories. Install 7-Zip or pass -SevenZipPath."
+            $errMsg = if ($isZipPreDetectedEncrypted)
+            {
+                "Encrypted ZIP archive '$resolvedArchivePath' requires 7-Zip (7z.exe) because .NET's built-in ZIP engine does not support ZipCrypto or AES decryption. Install 7-Zip from https://www.7-zip.org/ or pass -SevenZipPath."
+            }
+            else
+            {
+                "$archiveFormat archive support requires 7-Zip (7z.exe), which was not found on PATH or in standard installation directories. Install 7-Zip or pass -SevenZipPath."
+            }
             Write-Error -Message $errMsg -Category ObjectNotFound
             throw [System.InvalidOperationException]::new($errMsg)
         }
@@ -559,13 +598,17 @@
             Write-Verbose "Created temporary extraction directory: $tempExtractDir"
         }
 
-# 5. Extract or inspect archive safely
+        # 5. Extract or inspect archive safely (with graceful password handling for encrypted archives)
         Write-Verbose "Extracting $archiveFormat archive '$resolvedArchivePath'..."
         $listRes = $null
         $preloadedArchiveIgnoreEntries = $null
         $isFastListOnly = $isListOnly -and -not $isDeepScan
+        $encryptionState = @{
+            IsEncrypted  = $isZipPreDetectedEncrypted
+            WasDecrypted = $false
+        }
 
-        if (-not $formatInfo.RequiresSevenZip)
+        if (-not $useSevenZipForArchive)
         {
             $listRes = Expand-ZipArchiveSafely `
                 -ArchivePath $resolvedArchivePath `
@@ -580,15 +623,134 @@
         }
         else
         {
-            $listRes = Expand-SevenZipArchiveSafely `
-                -ArchivePath $resolvedArchivePath `
-                -DestinationDirectory $tempExtractDir `
-                -SevenZipPath $SevenZipPath `
-                -FormatInfo $formatInfo `
-                -MaxEntryCount $MaxEntryCount `
-                -MaxTotalBytes $maxTotalBytes `
-                -ListOnly:$isFastListOnly
+            $secretHandle = Resolve-ArchiveLensSecret `
+                -SecureSecret $(if ($PSBoundParameters.ContainsKey('Password')) { $Password } else { $null }) `
+                -PlaintextSecret $(if ($PSBoundParameters.ContainsKey('PasswordPlaintext')) { $PasswordPlaintext } else { $null }) `
+                -EnvironmentVariableName 'ARCHIVELENS_PASSWORD'
+
+            try
+            {
+                $listRes = Expand-SevenZipArchiveSafely `
+                    -ArchivePath $resolvedArchivePath `
+                    -DestinationDirectory $tempExtractDir `
+                    -SevenZipPath $SevenZipPath `
+                    -FormatInfo $formatInfo `
+                    -MaxEntryCount $MaxEntryCount `
+                    -MaxTotalBytes $maxTotalBytes `
+                    -ListOnly:$isFastListOnly `
+                    -Password $secretHandle.Secret `
+                    -EncryptionState $encryptionState
+            }
+            catch [System.Security.Cryptography.CryptographicException]
+            {
+                $cryptoReason = if ($null -ne $_.Exception.Data -and $_.Exception.Data.Contains('ArchiveLensReason'))
+                {
+                    [string]$_.Exception.Data['ArchiveLensReason']
+                }
+                else
+                {
+                    'WrongPassword'
+                }
+
+                # Pre-supplied password failed: fail fast immediately
+                if ($cryptoReason -ne 'PasswordRequired' -or $secretHandle.HasSecret)
+                {
+                    throw [System.Security.Cryptography.CryptographicException]::new(
+                        "Decryption failed: Incorrect password provided for archive '$resolvedArchivePath'."
+                    )
+                }
+
+                # No password was supplied: check if interactive prompting is permitted
+                if (-not (Test-ArchiveLensInteractiveAllowed -NoInteractive $NoInteractive.IsPresent -IsStdoutMode $isStdoutMode))
+                {
+                    throw [System.Security.Cryptography.CryptographicException]::new(
+                        "Archive '$resolvedArchivePath' is encrypted and requires a password. Supply -Password, -PasswordPlaintext, or set the ARCHIVELENS_PASSWORD environment variable (interactive prompting is disabled or unavailable)."
+                    )
+                }
+
+                $archiveFileName = [System.IO.Path]::GetFileName($resolvedArchivePath)
+                $maxPromptAttempts = 3
+                $decryptedInteractively = $false
+
+                for ($attempt = 1; $attempt -le $maxPromptAttempts; $attempt++)
+                {
+                    $promptSecret = $null
+                    try
+                    {
+                        $promptSecret = Read-ArchiveLensSecretInteractive -Prompt "Enter password for encrypted archive '$archiveFileName'"
+                        if ($null -eq $promptSecret -or $promptSecret.Length -eq 0)
+                        {
+                            if ($attempt -lt $maxPromptAttempts)
+                            {
+                                $retryMsg = "Empty password provided. Please try again (attempt $($attempt + 1) of $maxPromptAttempts)."
+                                if ($isStdoutMode) { [Console]::Error.WriteLine($retryMsg) } else { Write-Host $retryMsg -ForegroundColor Yellow }
+                                continue
+                            }
+                            throw [System.Security.Cryptography.CryptographicException]::new(
+                                "Decryption failed: Incorrect password provided for archive '$resolvedArchivePath'."
+                            )
+                        }
+
+                        # Clear any partial extraction residue before retrying
+                        if (-not $isFastListOnly -and (Test-Path -LiteralPath $tempExtractDir -PathType Container))
+                        {
+                            $staleItems = @(Get-ChildItem -LiteralPath $tempExtractDir -Force -ErrorAction SilentlyContinue)
+                            foreach ($stale in $staleItems)
+                            {
+                                Remove-Item -LiteralPath $stale.FullName -Recurse -Force -ErrorAction SilentlyContinue
+                            }
+                        }
+
+                        $encryptionState.WasDecrypted = $false
+                        $listRes = Expand-SevenZipArchiveSafely `
+                            -ArchivePath $resolvedArchivePath `
+                            -DestinationDirectory $tempExtractDir `
+                            -SevenZipPath $SevenZipPath `
+                            -FormatInfo $formatInfo `
+                            -MaxEntryCount $MaxEntryCount `
+                            -MaxTotalBytes $maxTotalBytes `
+                            -ListOnly:$isFastListOnly `
+                            -Password $promptSecret `
+                            -EncryptionState $encryptionState
+
+                        $decryptedInteractively = $true
+                        break
+                    }
+                    catch [System.Security.Cryptography.CryptographicException]
+                    {
+                        if ($attempt -lt $maxPromptAttempts)
+                        {
+                            $retryMsg = "Incorrect password. Please try again (attempt $($attempt + 1) of $maxPromptAttempts)."
+                            if ($isStdoutMode) { [Console]::Error.WriteLine($retryMsg) } else { Write-Host $retryMsg -ForegroundColor Yellow }
+                        }
+                        else
+                        {
+                            throw [System.Security.Cryptography.CryptographicException]::new(
+                                "Decryption failed: Incorrect password provided for archive '$resolvedArchivePath'."
+                            )
+                        }
+                    }
+                    finally
+                    {
+                        if ($null -ne $promptSecret)
+                        {
+                            try { $promptSecret.Dispose() } catch { }
+                            $promptSecret = $null
+                        }
+                    }
+                }
+
+                if (-not $decryptedInteractively)
+                {
+                    throw [System.Security.Cryptography.CryptographicException]::new(
+                        "Decryption failed: Incorrect password provided for archive '$resolvedArchivePath'."
+                    )
+                }
+            }
         }
+
+        $isEncrypted = [bool]$encryptionState.IsEncrypted
+        $wasDecrypted = [bool]$encryptionState.WasDecrypted
 
         # 6. Discover all extracted or listed files (including hidden dotfiles like .env and .gitignore)
         $discoveredEntries = [System.Collections.Generic.List[object]]::new()
@@ -646,7 +808,7 @@
             -ExplicitIgnoreFilePath $resolvedIgnoreFilePath `
             -PrevalidatedExplicitIgnoreContent $prevalidatedExplicitIgnoreContent `
             -CaseSensitiveIgnore:$CaseSensitiveIgnore.IsPresent `
-            -SevenZipFastListOnly:($isFastListOnly -and $formatInfo.RequiresSevenZip) `
+            -SevenZipFastListOnly:($isFastListOnly -and $useSevenZipForArchive) `
             -ArchiveFormat $archiveFormat
 
         # 8. Pass 1: Classify all files (metadata only to bound memory usage)
@@ -957,7 +1119,8 @@
                 -TokenizerModel $TokenizerModel `
                 -EstimatedContentTokens $contentTokenSum `
                 -SizeBasedEstimate:$isSizeBasedEstimate `
-                -EstimatedTotalTokensRef ([ref]$estimatedTotalTokensValue)
+                -EstimatedTotalTokensRef ([ref]$estimatedTotalTokensValue) `
+                -IsEncrypted $isEncrypted
 
             if ($isStdoutMode)
             {
@@ -996,7 +1159,9 @@
                 -EstimatedContentTokens $contentTokenSum `
                 -SectionDFramingTokens $sectionDFramingTokens `
                 -SizeBasedEstimate:$isSizeBasedEstimate `
-                -EstimatedTotalTokensRef ([ref]$estimatedTotalTokensValue)
+                -EstimatedTotalTokensRef ([ref]$estimatedTotalTokensValue) `
+                -IsEncrypted $isEncrypted `
+                -WasDecrypted $wasDecrypted
 
             if ($isStdoutMode)
             {
@@ -1065,6 +1230,8 @@
                 Version                = $script:ModuleVersion
                 ArchivePath            = $resolvedArchivePath
                 ArchiveFormat          = $archiveFormat
+                IsEncrypted            = $isEncrypted
+                WasDecrypted           = $wasDecrypted
                 OutputFormat           = if ($isJsonMode) { 'JSON' } else { 'Text' }
                 OutputPath             = $finalOutputPath
                 DiscoveredCount        = $totalDiscovered
@@ -1085,6 +1252,9 @@
     }
     finally
     {
+        # Dispose internally allocated SecureString handles (never caller-owned SecureStrings)
+        Clear-ArchiveLensSecretHandle -SecretHandle $secretHandle
+
         # Clean up temporary staging files if they still exist
         foreach ($tmpFile in @($stagingReportPath, $sectionDTempPath))
         {

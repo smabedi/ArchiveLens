@@ -72,7 +72,10 @@
 
         [Parameter()]
         [AllowNull()]
-        [ref]$EstimatedTotalTokensRef
+        [ref]$EstimatedTotalTokensRef,
+
+        [Parameter()]
+        [bool]$IsEncrypted = $false
     )
 
     $invariant = [System.Globalization.CultureInfo]::InvariantCulture
@@ -115,11 +118,12 @@
     }
 
     $payload = [ordered]@{
-        schemaVersion = if ($EstimateTokens) { '1.1.0' } else { '1.0.0' }
+        schemaVersion = '1.2.0'
         product       = 'ArchiveLens'
         version       = $Version
         archivePath   = $ArchivePath
         archiveFormat = $ArchiveFormat
+        isEncrypted   = $IsEncrypted
         startTimeUtc  = $StartTimeUtc.ToString('yyyy-MM-ddTHH:mm:ss.fffZ', $invariant)
         endTimeUtc    = $EndTimeUtc.ToString('yyyy-MM-ddTHH:mm:ss.fffZ', $invariant)
         summary       = $summaryNode
@@ -281,7 +285,13 @@ function Write-ArchiveLensTextReport
 
         [Parameter()]
         [AllowNull()]
-        [ref]$EstimatedTotalTokensRef
+        [ref]$EstimatedTotalTokensRef,
+
+        [Parameter()]
+        [bool]$IsEncrypted = $false,
+
+        [Parameter()]
+        [bool]$WasDecrypted = $false
     )
 
     $invariant = [System.Globalization.CultureInfo]::InvariantCulture
@@ -303,6 +313,18 @@ function Write-ArchiveLensTextReport
         $secABCWriter.WriteLine("Product            : ArchiveLens v$Version")
         $secABCWriter.WriteLine("Input Archive      : $ArchivePath")
         $secABCWriter.WriteLine("Archive Format     : $ArchiveFormat")
+        if ($IsEncrypted)
+        {
+            $encryptionDisplay = if ($WasDecrypted)
+            {
+                'Encrypted (Decrypted successfully)'
+            }
+            else
+            {
+                'Encrypted (Metadata only; not decrypted)'
+            }
+            $secABCWriter.WriteLine("Encryption         : $encryptionDisplay")
+        }
         $reportOutputDisplay = if ($Stdout)
         {
             '(stdout)'

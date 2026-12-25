@@ -191,7 +191,19 @@ Describe 'ArchiveLens Core Functionality' {
                 'Initialize-ArchiveLensIgnoreMatcher',
                 'ConvertFrom-ArchiveLensIgnoreContent',
                 'New-ArchiveLensIgnoreRuleSet',
-                'Test-ArchiveLensIgnoreMatch'
+                'Test-ArchiveLensIgnoreMatch',
+                'ConvertTo-ArchiveLensSecureString',
+                'Invoke-WithUnprotectedSecret',
+                'Resolve-ArchiveLensSecret',
+                'Clear-ArchiveLensSecretHandle',
+                'Test-ArchiveLensInteractiveAllowed',
+                'Read-ArchiveLensSecretInteractive',
+                'Remove-ArchiveLensSensitiveText',
+                'Test-ZipArchiveEncrypted',
+                'Format-SevenZipWin32Argument',
+                'Test-SevenZipEncryptionErrorText',
+                'New-ArchiveLensCryptoException',
+                'Invoke-SevenZipProcess'
             )
             foreach ($helperName in $privateHelpers)
             {
@@ -885,7 +897,7 @@ Describe 'ArchiveLens Core Functionality' {
             $rawJson | Should -Not -Match "`r`n"
 
             $parsed = $rawJson | ConvertFrom-Json
-            $parsed.schemaVersion | Should -Be '1.0.0'
+            $parsed.schemaVersion | Should -Be '1.2.0'
             $parsed.product | Should -Be 'ArchiveLens'
             $parsed.version | Should -Be $script:CurrentVer
             $parsed.archivePath | Should -Be $zipPath
@@ -938,7 +950,7 @@ Describe 'ArchiveLens Core Functionality' {
             $res.OutputPath | Should -Be $outPath
 
             $parsed = [System.IO.File]::ReadAllText($outPath, $utf8) | ConvertFrom-Json
-            $parsed.schemaVersion | Should -Be '1.0.0'
+            $parsed.schemaVersion | Should -Be '1.2.0'
             @($parsed.files).Count | Should -Be 1
             $parsed.files[0].content | Should -BeExactly "# Auto JSON`n"
         }
@@ -1339,7 +1351,7 @@ Describe 'ArchiveLens Core Functionality' {
     }
 
     Context 'Token and Context Budget Estimator (-EstimateTokens)' {
-        It 'Preserves backward-compatible Text and JSON 1.0.0 output and null PassThru token fields when -EstimateTokens is omitted' {
+        It 'Preserves backward-compatible Text and JSON 1.2.0 output and null PassThru token fields when -EstimateTokens is omitted' {
             $zipPath = Join-Path $script:WorkDir 'DefaultNoTokens.zip'
             $txtOut = Join-Path $script:WorkDir 'DefaultNoTokens.txt'
             $jsonOut = Join-Path $script:WorkDir 'DefaultNoTokens.json'
@@ -1370,7 +1382,7 @@ Describe 'ArchiveLens Core Functionality' {
 
             $rawJson = [System.IO.File]::ReadAllText($jsonOut, $utf8)
             $parsed = $rawJson | ConvertFrom-Json
-            $parsed.schemaVersion | Should -Be '1.0.0'
+            $parsed.schemaVersion | Should -Be '1.2.0'
             ($null -eq $parsed.summary.PSObject.Properties['tokenizerModel']) | Should -BeTrue
             ($null -eq $parsed.summary.PSObject.Properties['tokenEstimationMethod']) | Should -BeTrue
             ($null -eq $parsed.summary.PSObject.Properties['estimatedContentTokens']) | Should -BeTrue
@@ -1396,7 +1408,7 @@ Describe 'ArchiveLens Core Functionality' {
             ($warnMessages -join ' ') | Should -Match 'TokenizerModel.*has no effect without -EstimateTokens'
 
             $parsed = [System.IO.File]::ReadAllText($res.OutputPath, $utf8) | ConvertFrom-Json
-            $parsed.schemaVersion | Should -Be '1.0.0'
+            $parsed.schemaVersion | Should -Be '1.2.0'
             ($null -eq $parsed.summary.PSObject.Properties['tokenizerModel']) | Should -BeTrue
         }
 
@@ -1437,7 +1449,7 @@ Describe 'ArchiveLens Core Functionality' {
             $report | Should -Match 'Metadata: Size= 0 bytes \| Tokens= ~0 \| Encoding= UTF-8 \(Empty\)'
         }
 
-        It 'Emits schemaVersion 1.1.0 JSON with token summary, inventory, and file estimates matching PassThru' {
+        It 'Emits schemaVersion 1.2.0 JSON with token summary, inventory, and file estimates matching PassThru' {
             $zipPath = Join-Path $script:WorkDir 'JsonTokens.zip'
             $outPath = Join-Path $script:WorkDir 'JsonTokens.json'
             $utf8 = [System.Text.UTF8Encoding]::new($false)
@@ -1466,7 +1478,7 @@ Describe 'ArchiveLens Core Functionality' {
             $rawJson | Should -Match '"estimatedTokens"\s*:\s*null'
 
             $parsed = $rawJson | ConvertFrom-Json
-            $parsed.schemaVersion | Should -Be '1.1.0'
+            $parsed.schemaVersion | Should -Be '1.2.0'
             $parsed.summary.tokenizerModel | Should -Be 'cl100k_base'
             $parsed.summary.tokenEstimationMethod | Should -Be 'content'
             $parsed.summary.estimatedContentTokens | Should -Be $res.EstimatedContentTokens
@@ -1510,7 +1522,7 @@ Describe 'ArchiveLens Core Functionality' {
             {
                 $jsonStr = Convert-ArchiveToText -ArchivePath $zipPath -AsJson -Stdout -EstimateTokens -TokenizerModel $profileName
                 $parsed = $jsonStr | ConvertFrom-Json
-                $parsed.schemaVersion | Should -Be '1.1.0'
+                $parsed.schemaVersion | Should -Be '1.2.0'
                 $parsed.summary.tokenizerModel | Should -Be $profileName
                 $resultsByProfile[$profileName] = $parsed
             }
@@ -1559,7 +1571,7 @@ Describe 'ArchiveLens Core Functionality' {
 
             # 2. Fast -ListOnly -AsJson -EstimateTokens omits files and flags size-based method
             $fastJson = Convert-ArchiveToText -ArchivePath $zipPath -ListOnly -AsJson -EstimateTokens | ConvertFrom-Json
-            $fastJson.schemaVersion | Should -Be '1.1.0'
+            $fastJson.schemaVersion | Should -Be '1.2.0'
             ($null -eq $fastJson.PSObject.Properties['files']) | Should -BeTrue
             $fastJson.summary.tokenEstimationMethod | Should -Be 'size-based'
             $fastJson.summary.estimatedContentTokens | Should -BeGreaterThan 0
@@ -1570,7 +1582,7 @@ Describe 'ArchiveLens Core Functionality' {
             $deepJson = Convert-ArchiveToText -ArchivePath $zipPath -ListOnly -DeepScan -AsJson -EstimateTokens | ConvertFrom-Json
             $fullJson = Convert-ArchiveToText -ArchivePath $zipPath -AsJson -Stdout -EstimateTokens | ConvertFrom-Json
 
-            $deepJson.schemaVersion | Should -Be '1.1.0'
+            $deepJson.schemaVersion | Should -Be '1.2.0'
             ($null -eq $deepJson.PSObject.Properties['files']) | Should -BeTrue
             $deepJson.summary.tokenEstimationMethod | Should -Be 'content'
             $deepJson.summary.included | Should -Be 1
@@ -1605,7 +1617,7 @@ Describe 'ArchiveLens Core Functionality' {
 
             # Empty archive (JSON & Text)
             $emptyJson = Convert-ArchiveToText -ArchivePath $emptyZip -AsJson -Stdout -EstimateTokens | ConvertFrom-Json
-            $emptyJson.schemaVersion | Should -Be '1.1.0'
+            $emptyJson.schemaVersion | Should -Be '1.2.0'
             $emptyJson.summary.estimatedContentTokens | Should -Be 0
             $emptyJson.summary.estimatedTotalTokens | Should -BeGreaterThan 0
 
@@ -1687,13 +1699,13 @@ Describe 'ArchiveLens Core Functionality' {
             $runNoBanner.ExitCode | Should -Be 0
             $runNoBanner.StdOut | Should -Not -Match 'Token Estimate:'
 
-            # 3. JSON stdout mode with -EstimateTokens streams clean schemaVersion 1.1.0 JSON with zero banner pollution
+            # 3. JSON stdout mode with -EstimateTokens streams clean schemaVersion 1.2.0 JSON with zero banner pollution
             $runStdout = Invoke-TokenCliCaptured "-NoLogo -NoProfile -ExecutionPolicy Bypass -File `"$script:CliScriptPath`" `"$zipPath`" -AsJson -Stdout -EstimateTokens -TokenizerModel o200k_base"
             $runStdout.ExitCode | Should -Be 0
             $runStdout.StdErr | Should -BeNullOrEmpty
             $runStdout.StdOut | Should -Not -Match 'Token Estimate:'
             $parsedStdout = $runStdout.StdOut | ConvertFrom-Json
-            $parsedStdout.schemaVersion | Should -Be '1.1.0'
+            $parsedStdout.schemaVersion | Should -Be '1.2.0'
             $parsedStdout.summary.tokenizerModel | Should -Be 'o200k_base'
             $parsedStdout.summary.estimatedContentTokens | Should -BeGreaterThan 0
 
@@ -1702,7 +1714,7 @@ Describe 'ArchiveLens Core Functionality' {
             $runWarn.ExitCode | Should -Be 0
             $runWarn.StdErr | Should -Match 'WARNING:.*TokenizerModel.*has no effect without -EstimateTokens'
             $parsedWarn = $runWarn.StdOut | ConvertFrom-Json
-            $parsedWarn.schemaVersion | Should -Be '1.0.0'
+            $parsedWarn.schemaVersion | Should -Be '1.2.0'
             ($null -eq $parsedWarn.summary.PSObject.Properties['tokenizerModel']) | Should -BeTrue
         }
     }
@@ -2126,7 +2138,7 @@ Describe 'ArchiveLens Core Functionality' {
             $fastJson = $fastRaw | ConvertFrom-Json
             $deepJson = Convert-ArchiveToText -ArchivePath $zipPath -ListOnly -DeepScan -AsJson -EstimateTokens | ConvertFrom-Json
 
-            $fastJson.schemaVersion | Should -Be '1.1.0'
+            $fastJson.schemaVersion | Should -Be '1.2.0'
             $fastJson.summary.excluded | Should -Be 2
             $deepJson.summary.excluded | Should -Be 2
             $fastJson.summary.included | Should -Be 2
@@ -2166,6 +2178,514 @@ Describe 'ArchiveLens Core Functionality' {
             ($deep7z.inventory | Where-Object { $_.relativePath -eq 'host_ignored.txt' }).status | Should -Be 'Excluded'
             ($deep7z.inventory | Where-Object { $_.relativePath -eq 'embedded_ignored.txt' }).status | Should -Be 'Excluded'
             ($deep7z.inventory | Where-Object { $_.relativePath -eq 'kept.txt' }).status | Should -Be 'Text'
+        }
+    }
+
+    Context 'Graceful Password Handling for Encrypted Archives' {
+        BeforeAll {
+            function Format-TestWin32Arg
+            {
+                param([string]$Value)
+                if ([string]::IsNullOrEmpty($Value)) { return '""' }
+                if ($Value.IndexOfAny([char[]]@(' ', "`t", "`n", "`v", '"')) -lt 0) { return $Value }
+                $sb = [System.Text.StringBuilder]::new($Value.Length + 8)
+                [void]$sb.Append([char]'"')
+                $bs = 0
+                for ($i = 0; $i -lt $Value.Length; $i++)
+                {
+                    $ch = $Value[$i]
+                    if ($ch -eq [char]'\') { $bs++ }
+                    elseif ($ch -eq [char]'"')
+                    {
+                        if ($bs -gt 0) { [void]$sb.Append([char]'\', $bs * 2); $bs = 0 }
+                        [void]$sb.Append('\"')
+                    }
+                    else
+                    {
+                        if ($bs -gt 0) { [void]$sb.Append([char]'\', $bs); $bs = 0 }
+                        [void]$sb.Append($ch)
+                    }
+                }
+                if ($bs -gt 0) { [void]$sb.Append([char]'\', $bs * 2) }
+                [void]$sb.Append([char]'"')
+                return $sb.ToString()
+            }
+
+            function New-TestEncryptedArchive
+            {
+                param(
+                    [Parameter(Mandatory = $true)]
+                    [string]$ArchivePath,
+
+                    [Parameter(Mandatory = $true)]
+                    [string]$SourceDir,
+
+                    [Parameter(Mandatory = $true)]
+                    [string]$Password,
+
+                    [Parameter(Mandatory = $true)]
+                    [ValidateSet('zip-ZipCrypto', 'zip-AES256', '7z', '7z-HeaderEncrypted')]
+                    [string]$Mode
+                )
+
+                $argList = [System.Collections.Generic.List[string]]::new()
+                $argList.Add('a')
+                switch ($Mode)
+                {
+                    'zip-ZipCrypto'      { $argList.Add('-tzip'); $argList.Add('-mem=ZipCrypto') }
+                    'zip-AES256'         { $argList.Add('-tzip'); $argList.Add('-mem=AES256') }
+                    '7z'                 { $argList.Add('-t7z') }
+                    '7z-HeaderEncrypted' { $argList.Add('-t7z'); $argList.Add('-mhe=on') }
+                }
+                $argList.Add("-p$Password")
+                $argList.Add('-bd')
+                $argList.Add('-y')
+                $argList.Add('--')
+                $argList.Add($ArchivePath)
+                $argList.Add("$SourceDir\*")
+
+                $argLine = ($argList | ForEach-Object { Format-TestWin32Arg -Value $_ }) -join ' '
+                $psi = [System.Diagnostics.ProcessStartInfo]::new()
+                $psi.FileName = $script:SevenZipExe
+                $psi.Arguments = $argLine
+                $psi.UseShellExecute = $false
+                $psi.CreateNoWindow = $true
+                $psi.RedirectStandardOutput = $true
+                $psi.RedirectStandardError = $true
+
+                $proc = [System.Diagnostics.Process]::Start($psi)
+                try
+                {
+                    $outText = $proc.StandardOutput.ReadToEndAsync().GetAwaiter().GetResult()
+                    $errText = $proc.StandardError.ReadToEndAsync().GetAwaiter().GetResult()
+                    $proc.WaitForExit()
+                    if ($proc.ExitCode -ne 0)
+                    {
+                        throw "7z archive creation failed (ExitCode=$($proc.ExitCode)): $outText $errText"
+                    }
+                }
+                finally
+                {
+                    $proc.Dispose()
+                }
+            }
+
+            function ConvertTo-TestSecureString
+            {
+                param([string]$Plain)
+                $sec = [System.Security.SecureString]::new()
+                foreach ($ch in $Plain.ToCharArray()) { $sec.AppendChar($ch) }
+                $sec.MakeReadOnly()
+                return $sec
+            }
+        }
+
+        It 'Decrypts a ZipCrypto encrypted ZIP with SecureString, preserves caller-owned SecureString, reports encryption cleanly, and never leaks the password' -Skip:$Skip7z {
+            $srcDir = Join-Path $script:WorkDir 'src_zipcrypto'
+            $encZip = Join-Path $script:WorkDir 'SecretZipCrypto.zip'
+            $txtOut = Join-Path $script:WorkDir 'SecretZipCrypto.txt'
+            $jsonOut = Join-Path $script:WorkDir 'SecretZipCrypto.json'
+            $utf8 = [System.Text.UTF8Encoding]::new($false)
+            $secretPw = 'ZipCrypto_Secret_9482!'
+
+            New-TestSourceTree -RootDir $srcDir -Entries @(
+                @{ Path = 'docs/note.txt'; Bytes = $utf8.GetBytes("سلام از آرشیو رمزگذاری شده!`n") },
+                @{ Path = 'img/logo.png'; Bytes = [byte[]]@(0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A) }
+            )
+            New-TestEncryptedArchive -ArchivePath $encZip -SourceDir $srcDir -Password $secretPw -Mode 'zip-ZipCrypto'
+
+            $securePw = ConvertTo-TestSecureString -Plain $secretPw
+            try
+            {
+                $resTxt = Convert-ArchiveToText -ArchivePath $encZip -OutputPath $txtOut -Password $securePw -NoInteractive -PassThru
+                $resTxt.ExitCode | Should -Be 0
+                $resTxt.ArchiveFormat | Should -Be 'ZIP'
+                $resTxt.IsEncrypted | Should -BeTrue
+                $resTxt.WasDecrypted | Should -BeTrue
+                $resTxt.IncludedCount | Should -Be 1
+                $resTxt.SkippedCount | Should -Be 1
+
+                # Caller-owned SecureString must NOT be disposed so it can be reused
+                $securePw.Length | Should -Be $secretPw.Length
+
+                $txtReport = [System.IO.File]::ReadAllText($txtOut, $utf8)
+                $txtReport | Should -Match 'Encryption\s*:\s*Encrypted \(Decrypted successfully\)'
+                $txtReport | Should -Match 'سلام از آرشیو رمزگذاری شده!'
+                $txtReport | Should -Not -Match ([regex]::Escape($secretPw))
+
+                # Reuse the same SecureString for JSON output
+                $resJson = Convert-ArchiveToText -ArchivePath $encZip -OutputPath $jsonOut -AsJson -Password $securePw -NoInteractive -PassThru
+                $resJson.ExitCode | Should -Be 0
+                $resJson.IsEncrypted | Should -BeTrue
+                $resJson.WasDecrypted | Should -BeTrue
+
+                $rawJson = [System.IO.File]::ReadAllText($jsonOut, $utf8)
+                $rawJson | Should -Not -Match ([regex]::Escape($secretPw))
+                $rawJson | Should -Match '"startTimeUtc"\s*:\s*"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z"'
+                $rawJson | Should -Match '"endTimeUtc"\s*:\s*"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z"'
+
+                $parsed = $rawJson | ConvertFrom-Json
+                $parsed.schemaVersion | Should -Be '1.2.0'
+                $parsed.archiveFormat | Should -Be 'ZIP'
+                $parsed.isEncrypted | Should -BeTrue
+                @($parsed.files).Count | Should -Be 1
+                $parsed.files[0].content | Should -BeExactly "سلام از آرشیو رمزگذاری شده!`n"
+            }
+            finally
+            {
+                $securePw.Dispose()
+            }
+        }
+
+        It 'Omits the Text Section A Encryption line and emits isEncrypted false in JSON for unencrypted archives' {
+            $zipPath = Join-Path $script:WorkDir 'PlainArchive.zip'
+            $txtOut = Join-Path $script:WorkDir 'PlainArchive.txt'
+            $jsonOut = Join-Path $script:WorkDir 'PlainArchive.json'
+            $utf8 = [System.Text.UTF8Encoding]::new($false)
+
+            New-TestZipFromHashtables -ZipPath $zipPath -Entries @(
+                @{ Path = 'plain.txt'; Bytes = $utf8.GetBytes("unencrypted content`n") }
+            )
+
+            $resTxt = Convert-ArchiveToText -ArchivePath $zipPath -OutputPath $txtOut -PassThru
+            $resTxt.IsEncrypted | Should -BeFalse
+            $resTxt.WasDecrypted | Should -BeFalse
+            [System.IO.File]::ReadAllText($txtOut, $utf8) | Should -Not -Match '(?m)^Encryption\s*:'
+
+            $resJson = Convert-ArchiveToText -ArchivePath $zipPath -OutputPath $jsonOut -AsJson -PassThru
+            $resJson.IsEncrypted | Should -BeFalse
+            $parsed = [System.IO.File]::ReadAllText($jsonOut, $utf8) | ConvertFrom-Json
+            $parsed.schemaVersion | Should -Be '1.2.0'
+            $parsed.isEncrypted | Should -BeFalse
+        }
+
+        It 'Decrypts a WinZip AES-256 ZIP using a complex password with quotes, spaces, backslashes, and symbols via -Pass alias' -Skip:$Skip7z {
+            $srcDir = Join-Path $script:WorkDir 'src_aes256'
+            $encZip = Join-Path $script:WorkDir 'SecretAes256.zip'
+            $utf8 = [System.Text.UTF8Encoding]::new($false)
+            $complexPw = 'P@ss "w\o$rd" 2026\'
+
+            New-TestSourceTree -RootDir $srcDir -Entries @(
+                @{ Path = 'app.py'; Bytes = $utf8.GetBytes("print('aes256 ok')`n") }
+            )
+            New-TestEncryptedArchive -ArchivePath $encZip -SourceDir $srcDir -Password $complexPw -Mode 'zip-AES256'
+
+            $jsonOut = Convert-ArchiveToText -ArchivePath $encZip -Pass $complexPw -AsJson -Stdout -NoInteractive
+            $LASTEXITCODE | Should -Be 0
+            $jsonOut | Should -Not -Match ([regex]::Escape($complexPw))
+
+            $parsed = $jsonOut | ConvertFrom-Json
+            $parsed.schemaVersion | Should -Be '1.2.0'
+            $parsed.isEncrypted | Should -BeTrue
+            $parsed.files[0].content | Should -BeExactly "print('aes256 ok')`n"
+        }
+
+        It 'Supports zero-extraction fast -ListOnly on content-encrypted 7z without a password and full decryption on -DeepScan and full runs' -Skip:$Skip7z {
+            $srcDir = Join-Path $script:WorkDir 'src_7z_content'
+            $enc7z = Join-Path $script:WorkDir 'ContentEncrypted.7z'
+            $listTxt = Join-Path $script:WorkDir 'ContentEncrypted_list.txt'
+            $utf8 = [System.Text.UTF8Encoding]::new($false)
+            $pw = 'SevenZipContent_77!'
+
+            New-TestSourceTree -RootDir $srcDir -Entries @(
+                @{ Path = 'src/main.c'; Bytes = $utf8.GetBytes("int main(void) { return 0; }`n") }
+            )
+            New-TestEncryptedArchive -ArchivePath $enc7z -SourceDir $srcDir -Password $pw -Mode '7z'
+
+            # 1. Fast -ListOnly succeeds without password (headers are unencrypted)
+            $resList = Convert-ArchiveToText -ArchivePath $enc7z -OutputPath $listTxt -ListOnly -SaveReport -NoInteractive -PassThru
+            $resList.ExitCode | Should -Be 0
+            $resList.IsEncrypted | Should -BeTrue
+            $resList.WasDecrypted | Should -BeFalse
+            $resList.DiscoveredCount | Should -Be 1
+            [System.IO.File]::ReadAllText($listTxt, $utf8) | Should -Match 'Encryption\s*:\s*Encrypted \(Metadata only; not decrypted\)'
+
+            # 2. Fast -ListOnly -AsJson emits isEncrypted true and omits files without password
+            $listJson = Convert-ArchiveToText -ArchivePath $enc7z -ListOnly -AsJson -NoInteractive
+            $parsedList = $listJson | ConvertFrom-Json
+            $parsedList.schemaVersion | Should -Be '1.2.0'
+            $parsedList.isEncrypted | Should -BeTrue
+            ($null -eq $parsedList.PSObject.Properties['files']) | Should -BeTrue
+            @($parsedList.inventory).Count | Should -Be 1
+
+            # 3. -ListOnly -DeepScan decrypts when password is provided
+            $resDeep = Convert-ArchiveToText -ArchivePath $enc7z -ListOnly -DeepScan -PasswordPlaintext $pw -NoInteractive -PassThru
+            $resDeep.ExitCode | Should -Be 0
+            $resDeep.IsEncrypted | Should -BeTrue
+            $resDeep.WasDecrypted | Should -BeTrue
+            $resDeep.IncludedCount | Should -Be 1
+        }
+
+        It 'Handles header-encrypted 7z archives across -ListOnly and full extraction and fails fast without a password when -NoInteractive is set' -Skip:$Skip7z {
+            $srcDir = Join-Path $script:WorkDir 'src_7z_mhe'
+            $enc7z = Join-Path $script:WorkDir 'HeaderEncrypted.7z'
+            $utf8 = [System.Text.UTF8Encoding]::new($false)
+            $pw = 'HeaderEnc_Secret_99!'
+
+            New-TestSourceTree -RootDir $srcDir -Entries @(
+                @{ Path = 'secret/readme.md'; Bytes = $utf8.GetBytes("# Header Encrypted OK`n") }
+            )
+            New-TestEncryptedArchive -ArchivePath $enc7z -SourceDir $srcDir -Password $pw -Mode '7z-HeaderEncrypted'
+
+            # Without password in -NoInteractive mode, even -ListOnly must fail fast with actionable guidance
+            { Convert-ArchiveToText -ArchivePath $enc7z -ListOnly -NoInteractive -ErrorAction Stop } | Should -Throw '*ARCHIVELENS_PASSWORD*'
+            { Convert-ArchiveToText -ArchivePath $enc7z -NoInteractive -ErrorAction Stop } | Should -Throw '*ARCHIVELENS_PASSWORD*'
+
+            # With password, -ListOnly -AsJson succeeds
+            $listJson = Convert-ArchiveToText -ArchivePath $enc7z -ListOnly -AsJson -PasswordPlaintext $pw -NoInteractive
+            $parsedList = $listJson | ConvertFrom-Json
+            $parsedList.isEncrypted | Should -BeTrue
+            $parsedList.summary.totalDiscovered | Should -Be 1
+
+            # Full extraction succeeds
+            $resFull = Convert-ArchiveToText -ArchivePath $enc7z -PasswordPlaintext $pw -NoInteractive -PassThru
+            $resFull.ExitCode | Should -Be 0
+            $resFull.IsEncrypted | Should -BeTrue
+            $resFull.WasDecrypted | Should -BeTrue
+            [System.IO.File]::ReadAllText($resFull.OutputPath, $utf8) | Should -Match '# Header Encrypted OK'
+        }
+
+        It 'Enforces strict credential precedence (-Password over -PasswordPlaintext over ARCHIVELENS_PASSWORD) and skips passwords for unencrypted archives' -Skip:$Skip7z {
+            $srcDir = Join-Path $script:WorkDir 'src_precedence'
+            $enc7z = Join-Path $script:WorkDir 'Precedence.7z'
+            $plain7z = Join-Path $script:WorkDir 'Plain7z.7z'
+            $utf8 = [System.Text.UTF8Encoding]::new($false)
+            $correctPw = 'CorrectPrec_42!'
+
+            New-TestSourceTree -RootDir $srcDir -Entries @(
+                @{ Path = 'check.txt'; Bytes = $utf8.GetBytes("precedence verified`n") }
+            )
+            New-TestEncryptedArchive -ArchivePath $enc7z -SourceDir $srcDir -Password $correctPw -Mode '7z-HeaderEncrypted'
+            & $script:SevenZipExe a -t7z -bd -y -- $plain7z "$srcDir\*" | Out-Null
+
+            $origEnv = [Environment]::GetEnvironmentVariable('ARCHIVELENS_PASSWORD')
+            $secureCorrect = ConvertTo-TestSecureString -Plain $correctPw
+            try
+            {
+                # 1. ARCHIVELENS_PASSWORD environment variable alone succeeds
+                $env:ARCHIVELENS_PASSWORD = $correctPw
+                $resEnv = Convert-ArchiveToText -ArchivePath $enc7z -AsJson -Stdout -NoInteractive | ConvertFrom-Json
+                $resEnv.isEncrypted | Should -BeTrue
+                $resEnv.files[0].content | Should -BeExactly "precedence verified`n"
+
+                # 2. -PasswordPlaintext overrides wrong ARCHIVELENS_PASSWORD
+                $env:ARCHIVELENS_PASSWORD = 'WrongEnvPassword'
+                $resPlain = Convert-ArchiveToText -ArchivePath $enc7z -PasswordPlaintext $correctPw -AsJson -Stdout -NoInteractive | ConvertFrom-Json
+                $resPlain.files[0].content | Should -BeExactly "precedence verified`n"
+
+                # 3. -Password (SecureString) overrides wrong -PasswordPlaintext and wrong ARCHIVELENS_PASSWORD
+                $resSecure = Convert-ArchiveToText -ArchivePath $enc7z -Password $secureCorrect -PasswordPlaintext 'WrongPlainPassword' -AsJson -Stdout -NoInteractive | ConvertFrom-Json
+                $resSecure.files[0].content | Should -BeExactly "precedence verified`n"
+
+                # 4. Unencrypted archive ignores bogus ARCHIVELENS_PASSWORD (unencrypted-first probing)
+                $resUnenc = Convert-ArchiveToText -ArchivePath $plain7z -AsJson -Stdout -NoInteractive | ConvertFrom-Json
+                $resUnenc.isEncrypted | Should -BeFalse
+                $resUnenc.files[0].content | Should -BeExactly "precedence verified`n"
+            }
+            finally
+            {
+                $secureCorrect.Dispose()
+                if ($null -eq $origEnv)
+                {
+                    Remove-Item Env:\ARCHIVELENS_PASSWORD -ErrorAction SilentlyContinue
+                }
+                else
+                {
+                    $env:ARCHIVELENS_PASSWORD = $origEnv
+                }
+            }
+        }
+
+        It 'Fails fast on an incorrect pre-supplied password, scrubs the password from errors, sets exit code 1, and cleans up all temporary files' -Skip:$Skip7z {
+            $srcDir = Join-Path $script:WorkDir 'src_wrongpw'
+            $encZip = Join-Path $script:WorkDir 'WrongPwTest.zip'
+            $outPath = Join-Path $script:WorkDir 'WrongPwTest.txt'
+            $utf8 = [System.Text.UTF8Encoding]::new($false)
+            $wrongSecret = 'WrongSecret_DO_NOT_LEAK_881'
+
+            New-TestSourceTree -RootDir $srcDir -Entries @(
+                @{ Path = 'data.txt'; Bytes = $utf8.GetBytes("top secret`n") }
+            )
+            New-TestEncryptedArchive -ArchivePath $encZip -SourceDir $srcDir -Password 'ActualRightPassword!' -Mode 'zip-AES256'
+
+            $tempRoot = [System.IO.Path]::GetTempPath()
+            $beforeTempDirs = @(Get-ChildItem -LiteralPath $tempRoot -Directory -Filter 'ArchiveLens_*' -ErrorAction SilentlyContinue | Select-Object -ExpandProperty FullName)
+
+            $caughtMsg = $null
+            try
+            {
+                Convert-ArchiveToText -ArchivePath $encZip -OutputPath $outPath -PasswordPlaintext $wrongSecret -NoInteractive -ErrorAction Stop
+            }
+            catch
+            {
+                $caughtMsg = $_.Exception.Message
+            }
+
+            $caughtMsg | Should -Match 'Decryption failed: Incorrect password provided for archive'
+            $caughtMsg | Should -Not -Match ([regex]::Escape($wrongSecret))
+            $LASTEXITCODE | Should -Be 1
+            (Test-Path -LiteralPath $outPath) | Should -BeFalse
+            @(Get-ChildItem -LiteralPath $script:WorkDir -Filter '.[ArchiveLens-*].tmp' -Force -ErrorAction SilentlyContinue).Count | Should -Be 0
+
+            $afterTempDirs = @(Get-ChildItem -LiteralPath $tempRoot -Directory -Filter 'ArchiveLens_*' -ErrorAction SilentlyContinue | Select-Object -ExpandProperty FullName)
+            $leakedTempDirs = @($afterTempDirs | Where-Object { $beforeTempDirs -notcontains $_ })
+            $leakedTempDirs.Count | Should -Be 0
+        }
+
+        It 'Throws an actionable 7-Zip installation error when an encrypted ZIP is inspected without 7-Zip available' -Skip:$Skip7z {
+            $srcDir = Join-Path $script:WorkDir 'src_no7z_zip'
+            $encZip = Join-Path $script:WorkDir 'Needs7z.zip'
+            $missing7z = Join-Path $script:WorkDir 'missing_7z.exe'
+            $utf8 = [System.Text.UTF8Encoding]::new($false)
+
+            New-TestSourceTree -RootDir $srcDir -Entries @(
+                @{ Path = 'file.txt'; Bytes = $utf8.GetBytes("encrypted zip entry`n") }
+            )
+            New-TestEncryptedArchive -ArchivePath $encZip -SourceDir $srcDir -Password 'Secret123' -Mode 'zip-AES256'
+
+            { Convert-ArchiveToText -ArchivePath $encZip -SevenZipPath $missing7z -NoInteractive -ErrorAction Stop } | Should -Throw '*7-Zip*'
+        }
+
+        It 'Prompts interactively up to 3 attempts when no password is supplied, succeeds on the 3rd attempt, and aborts cleanly after 3 failures' -Skip:$Skip7z {
+            $srcDir = Join-Path $script:WorkDir 'src_interactive'
+            $encZip = Join-Path $script:WorkDir 'InteractivePrompt.zip'
+            $outOk = Join-Path $script:WorkDir 'InteractiveOk.txt'
+            $outFail = Join-Path $script:WorkDir 'InteractiveFail.txt'
+            $utf8 = [System.Text.UTF8Encoding]::new($false)
+            $correctPw = 'ThirdTimeCharm_2026!'
+
+            New-TestSourceTree -RootDir $srcDir -Entries @(
+                @{ Path = 'hello.txt'; Bytes = $utf8.GetBytes("decrypted on third try`n") }
+            )
+            New-TestEncryptedArchive -ArchivePath $encZip -SourceDir $srcDir -Password $correctPw -Mode 'zip-AES256'
+
+            $origEnv = [Environment]::GetEnvironmentVariable('ARCHIVELENS_PASSWORD')
+            Remove-Item Env:\ARCHIVELENS_PASSWORD -ErrorAction SilentlyContinue
+            $global:__ArchiveLensTestPromptQueue = [System.Collections.Generic.Queue[string]]::new()
+
+            try
+            {
+                Mock -ModuleName 'ArchiveLens' Test-ArchiveLensInteractiveAllowed { return $true }
+                Mock -ModuleName 'ArchiveLens' Read-ArchiveLensSecretInteractive {
+                    $next = $global:__ArchiveLensTestPromptQueue.Dequeue()
+                    $sec = [System.Security.SecureString]::new()
+                    foreach ($ch in $next.ToCharArray()) { $sec.AppendChar($ch) }
+                    $sec.MakeReadOnly()
+                    return $sec
+                }
+
+                # Scenario 1: Wrong, Wrong, Correct -> succeeds on attempt 3
+                $global:__ArchiveLensTestPromptQueue.Enqueue('BadAttempt1')
+                $global:__ArchiveLensTestPromptQueue.Enqueue('BadAttempt2')
+                $global:__ArchiveLensTestPromptQueue.Enqueue($correctPw)
+
+                $resOk = Convert-ArchiveToText -ArchivePath $encZip -OutputPath $outOk -PassThru
+                $resOk.ExitCode | Should -Be 0
+                $resOk.IsEncrypted | Should -BeTrue
+                $resOk.WasDecrypted | Should -BeTrue
+                $resOk.IncludedCount | Should -Be 1
+                [System.IO.File]::ReadAllText($outOk, $utf8) | Should -Match 'decrypted on third try'
+                Should -Invoke Read-ArchiveLensSecretInteractive -ModuleName 'ArchiveLens' -Times 3 -Exactly
+
+                # Scenario 2: 3 consecutive wrong attempts -> throws cleanly and writes no output file
+                $global:__ArchiveLensTestPromptQueue.Clear()
+                $global:__ArchiveLensTestPromptQueue.Enqueue('Wrong1')
+                $global:__ArchiveLensTestPromptQueue.Enqueue('Wrong2')
+                $global:__ArchiveLensTestPromptQueue.Enqueue('Wrong3')
+
+                { Convert-ArchiveToText -ArchivePath $encZip -OutputPath $outFail -ErrorAction Stop } | Should -Throw '*Decryption failed: Incorrect password provided for archive*'
+                (Test-Path -LiteralPath $outFail) | Should -BeFalse
+                Should -Invoke Read-ArchiveLensSecretInteractive -ModuleName 'ArchiveLens' -Times 6 -Exactly
+            }
+            finally
+            {
+                Remove-Variable -Name '__ArchiveLensTestPromptQueue' -Scope Global -ErrorAction SilentlyContinue
+                if ($null -ne $origEnv) { $env:ARCHIVELENS_PASSWORD = $origEnv }
+            }
+        }
+
+        It 'Integrates with ArchiveToText.ps1 CLI via ARCHIVELENS_PASSWORD, -AsJson -Stdout, -EstimateTokens, -WhatIf, and exit code 1 on wrong password' -Skip:$Skip7z {
+            $srcDir = Join-Path $script:WorkDir 'src_cli_enc'
+            $enc7z = Join-Path $script:WorkDir 'CliEncrypted.7z'
+            $whatIfOut = Join-Path $script:WorkDir 'CliEncrypted.txt'
+            $utf8 = [System.Text.UTF8Encoding]::new($false)
+            $pw = 'CliEnvSecret_55!'
+            $wrongPw = 'CliWrongSecret_NEVER_LEAK'
+
+            New-TestSourceTree -RootDir $srcDir -Entries @(
+                @{ Path = 'main.ps1'; Bytes = $utf8.GetBytes("Write-Output 'cli encrypted ok'`n") }
+            )
+            New-TestEncryptedArchive -ArchivePath $enc7z -SourceDir $srcDir -Password $pw -Mode '7z-HeaderEncrypted'
+
+            # Verify -WhatIf on encrypted archive does not write output or prompt
+            Convert-ArchiveToText -ArchivePath $enc7z -OutputPath $whatIfOut -NoInteractive -WhatIf
+            (Test-Path -LiteralPath $whatIfOut) | Should -BeFalse
+
+            $pwshExe = (Get-Process -Id $PID).Path
+
+            # Run 1: Valid ARCHIVELENS_PASSWORD + -AsJson -Stdout -EstimateTokens -NoInteractive
+            $psiOk = [System.Diagnostics.ProcessStartInfo]::new()
+            $psiOk.FileName = $pwshExe
+            $psiOk.Arguments = "-NoLogo -NoProfile -ExecutionPolicy Bypass -File `"$script:CliScriptPath`" `"$enc7z`" -AsJson -Stdout -EstimateTokens -NoInteractive"
+            $psiOk.RedirectStandardOutput = $true
+            $psiOk.RedirectStandardError = $true
+            $psiOk.StandardOutputEncoding = $utf8
+            $psiOk.StandardErrorEncoding = $utf8
+            $psiOk.UseShellExecute = $false
+            $psiOk.CreateNoWindow = $true
+            $psiOk.EnvironmentVariables['ARCHIVELENS_PASSWORD'] = $pw
+
+            $procOk = [System.Diagnostics.Process]::Start($psiOk)
+            try
+            {
+                $stdOutOk = $procOk.StandardOutput.ReadToEndAsync().GetAwaiter().GetResult()
+                $stdErrOk = $procOk.StandardError.ReadToEndAsync().GetAwaiter().GetResult()
+                $procOk.WaitForExit()
+
+                $procOk.ExitCode | Should -Be 0
+                $stdErrOk | Should -BeNullOrEmpty
+                $stdOutOk | Should -Not -Match ([regex]::Escape($pw))
+                $stdOutOk | Should -Match '"startTimeUtc"\s*:\s*"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z"'
+
+                $parsedOk = $stdOutOk | ConvertFrom-Json
+                $parsedOk.schemaVersion | Should -Be '1.2.0'
+                $parsedOk.isEncrypted | Should -BeTrue
+                $parsedOk.summary.estimatedContentTokens | Should -BeGreaterThan 0
+                $parsedOk.summary.estimatedTotalTokens | Should -BeGreaterThan $parsedOk.summary.estimatedContentTokens
+                $parsedOk.files[0].content | Should -BeExactly "Write-Output 'cli encrypted ok'`n"
+            }
+            finally
+            {
+                $procOk.Dispose()
+            }
+
+            # Run 2: Wrong password via -Pass -> ExitCode 1, empty stdout, clean scrubbed stderr
+            $psiBad = [System.Diagnostics.ProcessStartInfo]::new()
+            $psiBad.FileName = $pwshExe
+            $psiBad.Arguments = "-NoLogo -NoProfile -ExecutionPolicy Bypass -File `"$script:CliScriptPath`" `"$enc7z`" -Pass `"$wrongPw`" -AsJson -Stdout -NoInteractive"
+            $psiBad.RedirectStandardOutput = $true
+            $psiBad.RedirectStandardError = $true
+            $psiBad.StandardOutputEncoding = $utf8
+            $psiBad.StandardErrorEncoding = $utf8
+            $psiBad.UseShellExecute = $false
+            $psiBad.CreateNoWindow = $true
+
+            $procBad = [System.Diagnostics.Process]::Start($psiBad)
+            try
+            {
+                $stdOutBad = $procBad.StandardOutput.ReadToEndAsync().GetAwaiter().GetResult()
+                $stdErrBad = $procBad.StandardError.ReadToEndAsync().GetAwaiter().GetResult()
+                $procBad.WaitForExit()
+
+                $procBad.ExitCode | Should -Be 1
+                $stdOutBad | Should -BeNullOrEmpty
+                $stdErrBad | Should -Match 'Decryption failed: Incorrect password provided for archive'
+                $stdErrBad | Should -Not -Match ([regex]::Escape($wrongPw))
+            }
+            finally
+            {
+                $procBad.Dispose()
+            }
         }
     }
 
@@ -2316,7 +2836,7 @@ Describe 'ArchiveLens Core Functionality' {
             $jsonRun.StdErr | Should -BeNullOrEmpty
             $jsonRun.StdOut | Should -Match '"startTimeUtc"\s*:\s*"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z"'
             $parsed = $jsonRun.StdOut | ConvertFrom-Json
-            $parsed.schemaVersion | Should -Be '1.1.0'
+            $parsed.schemaVersion | Should -Be '1.2.0'
             $parsed.summary.tokenizerModel | Should -Be 'o200k_base'
             $parsed.summary.excluded | Should -Be 1
             @($parsed.files | ForEach-Object { $_.relativePath }) | Should -Contain 'keep.log'
@@ -2327,7 +2847,7 @@ Describe 'ArchiveLens Core Functionality' {
             $warnRun = Invoke-ArchiveToTextCmd -ArgumentsAfterCmd "`"$zipPath`" -AsJson -Stdout -TokenizerModel claude"
             $warnRun.ExitCode | Should -Be 0
             $warnRun.StdErr | Should -Match 'WARNING:.*TokenizerModel.*has no effect without -EstimateTokens'
-            ($warnRun.StdOut | ConvertFrom-Json).schemaVersion | Should -Be '1.0.0'
+            ($warnRun.StdOut | ConvertFrom-Json).schemaVersion | Should -Be '1.2.0'
         }
     }
 

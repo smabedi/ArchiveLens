@@ -5,6 +5,20 @@ All notable changes to **ArchiveLens** will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.8.0] - 2026-12-25
+
+### Added
+- Graceful password handling for encrypted `.zip` (ZipCrypto and WinZip AES-128/192/256), `.rar`, and `.7z` archives (both content-encrypted and header-encrypted) via `-Password` (`[SecureString]`), `-PasswordPlaintext` (alias `-Pass`), the `ARCHIVELENS_PASSWORD` environment variable, and masked interactive `Read-Host -AsSecureString` prompts (up to 3 attempts when interactive I/O is available and `-NoInteractive` is not set).
+- Reusable internal credential and OPSEC module (`Private/CredentialHelpers.ps1`) enforcing strict precedence (`-Password` -> `-PasswordPlaintext` -> `ARCHIVELENS_PASSWORD` -> interactive prompt), immediate `SecureString` conversion, `Marshal.ZeroFreeBSTR` cleanup in `finally` blocks, caller-owned `SecureString` preservation, and sensitive output scrubbing.
+- Deterministic ZIP encryption detection (`Test-ZipArchiveEncrypted` in `Private/ZipExtraction.ps1`) inspecting ZIP and ZIP64 Central Directory bit flags (`0x0001` / `0x0040`) and WinZip AES compression method `99`, seamlessly routing encrypted `.zip` archives through `7z.exe` with an actionable installation error when 7-Zip is unavailable.
+- Zero-extraction fast `-ListOnly` metadata inspection for content-encrypted archives with unencrypted headers (reporting `Encrypted (Metadata only; not decrypted)` without prompting for a password), while decrypting seamlessly for header-encrypted archives, `-ListOnly -DeepScan`, and full extraction.
+- Encryption reporting across all outputs: Text Section A emits `Encryption         : Encrypted (Decrypted successfully)` (or `Encrypted (Metadata only; not decrypted)` in fast `-ListOnly`) when encrypted (leaving unencrypted reports backward-compatible), JSON output bumps `schemaVersion` to `"1.2.0"` with root `"isEncrypted": true/false` (never the password), and `-PassThru` adds `IsEncrypted` and `WasDecrypted` properties.
+
+### Changed & Fixed
+- Replaced PowerShell call-operator invocation of `7z.exe` in `Private/SevenZipExtraction.ps1` with direct `System.Diagnostics.Process` execution featuring Win32 `CommandLineToArgvW` argument quoting (fixing Windows PowerShell 5.1 quote/backslash password hazards), `-sccUTF-8` console output, closed redirected `stdin` (deadlock-proof), unencrypted-first `-p-` probing, and automatic temporary directory cleanup between interactive retry attempts.
+- Hardened interactive prompt gating (`Test-ArchiveLensInteractiveAllowed`) to prevent stdout pollution when `-Stdout` or `-AsJson` is piped to external processes (`[Console]::IsOutputRedirected`).
+- Fixed duplicate `$archiveFormat` assignment and ensured `-SevenZipFastListOnly` ignore-file warnings trigger accurately when encrypted `.zip` archives route through 7-Zip.
+
 ## [0.7.0] - 2026-12-25
 
 ### Added
