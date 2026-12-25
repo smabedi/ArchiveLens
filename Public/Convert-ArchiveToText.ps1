@@ -37,6 +37,18 @@
     .PARAMETER ExcludePattern
     One or more wildcard patterns (e.g., '*.min.js', 'node_modules/*') to exclude from the readable content section.
 
+    .PARAMETER IgnoreFile
+    Optional path to an explicit custom ignore file using .gitignore syntax. Always evaluated last (highest ignore-rule precedence). Throws FileNotFoundException if the file does not exist.
+
+    .PARAMETER UseGitIgnore
+    Opt-in switch to also honor .gitignore files inside the archive (evaluated before .archivelensignore so .archivelensignore rules take priority).
+
+    .PARAMETER NoIgnoreFile
+    Disables automatic discovery of archive-embedded and host-directory .archivelensignore files. Explicit -IgnoreFile and -UseGitIgnore flags still apply when specified.
+
+    .PARAMETER CaseSensitiveIgnore
+    Enables POSIX-style case-sensitive matching for .archivelensignore, .gitignore, and -IgnoreFile rules (case-insensitive by default on Windows).
+
     .PARAMETER MaxFileSizeMB
     Maximum size in megabytes for an individual file to be decoded as text. Default is 10 MB.
 
@@ -145,6 +157,18 @@
         [string[]]$ExcludePattern = @(),
 
         [Parameter()]
+        [string]$IgnoreFile,
+
+        [Parameter()]
+        [switch]$UseGitIgnore,
+
+        [Parameter()]
+        [switch]$NoIgnoreFile,
+
+        [Parameter()]
+        [switch]$CaseSensitiveIgnore,
+
+        [Parameter()]
         [ValidateRange(1, 500)]
         [int]$MaxFileSizeMB = 10,
 
@@ -249,7 +273,7 @@
         Write-Warning "The -TokenizerModel parameter ('$TokenizerModel') has no effect without -EstimateTokens. Supply -EstimateTokens to enable token estimation."
     }
 
-    # 2. Resolve and validate ArchivePath (prompting interactively if omitted)
+# 2. Resolve and validate ArchivePath and optional explicit IgnoreFile (prompting interactively if omitted)
     $promptedInteractively = $false
     if ([string]::IsNullOrWhiteSpace($ArchivePath))
     {
@@ -295,6 +319,40 @@
         $errMsg = "Unsupported archive extension '$archiveExtension' for '$resolvedArchivePath'. Supported formats in v$($script:ModuleVersion) are $script:SupportedExtensionsDisplay."
         Write-Error -Message $errMsg -Category InvalidArgument
         throw [System.NotSupportedException]::new($errMsg)
+    }
+
+    $archiveFormat = $formatInfo.Format
+
+    $resolvedIgnoreFilePath = $null
+    $prevalidatedExplicitIgnoreContent = $null
+    if ($PSBoundParameters.ContainsKey('IgnoreFile'))
+    {
+        try
+        {
+            $resolvedIgnoreFilePath = Resolve-NormalizedFullPath -Path $IgnoreFile
+        }
+        catch
+        {
+            $errMsg = "Invalid ignore file path '$IgnoreFile': $($_.Exception.Message)"
+            Write-Error -Message $errMsg -Category InvalidArgument
+            throw
+        }
+
+        if (-not (Test-Path -LiteralPath $resolvedIgnoreFilePath -PathType Leaf))
+        {
+            $errMsg = "Explicit ignore file not found at '$resolvedIgnoreFilePath'. Verify the -IgnoreFile path and try again."
+            Write-Error -Message $errMsg -Category ObjectNotFound
+            throw [System.IO.FileNotFoundException]::new($errMsg, $resolvedIgnoreFilePath)
+        }
+
+        $explicitIgnoreCheck = Read-ArchiveLensIgnoreFileFromDisk -FilePath $resolvedIgnoreFilePath
+        if (-not $explicitIgnoreCheck.Success)
+        {
+            $errMsg = "Explicit ignore file '$resolvedIgnoreFilePath' could not be loaded: $($explicitIgnoreCheck.Error)"
+            Write-Error -Message $errMsg -Category InvalidData
+            throw [System.IO.InvalidDataException]::new($errMsg)
+        }
+        $prevalidatedExplicitIgnoreContent = $explicitIgnoreCheck.Text
     }
 
     $archiveFormat = $formatInfo.Format
@@ -501,9 +559,12 @@
             Write-Verbose "Created temporary extraction directory: $tempExtractDir"
         }
 
-        # 5. Extract or inspect archive safely
+# 5. Extract or inspect archive safely
         Write-Verbose "Extracting $archiveFormat archive '$resolvedArchivePath'..."
         $listRes = $null
+        $preloadedArchiveIgnoreEntries = $null
+        $isFastListOnly = $isListOnly -and -not $isDeepScan
+
         if (-not $formatInfo.RequiresSevenZip)
         {
             $listRes = Expand-ZipArchiveSafely `
@@ -511,7 +572,11 @@
                 -DestinationDirectory $tempExtractDir `
                 -MaxEntryCount $MaxEntryCount `
                 -MaxTotalBytes $maxTotalBytes `
-                -ListOnly:($isListOnly -and -not $isDeepScan)
+                -ListOnly:$isFastListOnly `
+                -CollectIgnoreFiles:$isFastListOnly `
+                -UseGitIgnore:$UseGitIgnore.IsPresent `
+                -NoIgnoreFile:$NoIgnoreFile.IsPresent `
+                -CollectedIgnoreEntriesRef ([ref]$preloadedArchiveIgnoreEntries)
         }
         else
         {
@@ -522,13 +587,13 @@
                 -FormatInfo $formatInfo `
                 -MaxEntryCount $MaxEntryCount `
                 -MaxTotalBytes $maxTotalBytes `
-                -ListOnly:($isListOnly -and -not $isDeepScan)
+                -ListOnly:$isFastListOnly
         }
 
         # 6. Discover all extracted or listed files (including hidden dotfiles like .env and .gitignore)
         $discoveredEntries = [System.Collections.Generic.List[object]]::new()
 
-        if ($isListOnly -and -not $isDeepScan)
+        if ($isFastListOnly)
         {
             if ($null -ne $listRes)
             {
@@ -570,7 +635,21 @@
 
         $sortedEntries = @($discoveredEntries | Sort-Object -Property { $_.RelativePath } -Culture 'en-US')
 
-        # 7. Pass 1: Classify all files (metadata only to bound memory usage)
+        # 7. Discover and compile ignore rules (.gitignore, .archivelensignore, -IgnoreFile)
+        $ignoreRuleSet = New-ArchiveLensIgnoreRuleSet `
+            -ResolvedArchivePath $resolvedArchivePath `
+            -DiscoveredEntries $sortedEntries `
+            -ExtractRootDirectory $(if (-not $isFastListOnly) { $tempExtractDir } else { $null }) `
+            -PreloadedArchiveIgnoreEntries $preloadedArchiveIgnoreEntries `
+            -UseGitIgnore:$UseGitIgnore.IsPresent `
+            -NoIgnoreFile:$NoIgnoreFile.IsPresent `
+            -ExplicitIgnoreFilePath $resolvedIgnoreFilePath `
+            -PrevalidatedExplicitIgnoreContent $prevalidatedExplicitIgnoreContent `
+            -CaseSensitiveIgnore:$CaseSensitiveIgnore.IsPresent `
+            -SevenZipFastListOnly:($isFastListOnly -and $formatInfo.RequiresSevenZip) `
+            -ArchiveFormat $archiveFormat
+
+        # 8. Pass 1: Classify all files (metadata only to bound memory usage)
         $inventoryList = [System.Collections.Generic.List[hashtable]]::new()
         [long]$totalBytesScanned = 0
         $estimateInPass1 = $isEstimateTokens -and $isListOnly -and $isDeepScan
@@ -592,7 +671,7 @@
                 continue
             }
 
-            if ($isListOnly -and -not $isDeepScan)
+            if ($isFastListOnly)
             {
                 $totalBytesScanned += $item.SizeBytes
                 $fileName = [System.IO.Path]::GetFileName($item.RelativePath)
@@ -603,7 +682,8 @@
                     -IncludeGit $IncludeGit.IsPresent `
                     -ExcludeSensitive $ExcludeSensitive.IsPresent `
                     -ExcludePattern $ExcludePattern `
-                    -MaxFileBytes $maxFileBytes
+                    -MaxFileBytes $maxFileBytes `
+                    -IgnoreRuleSet $ignoreRuleSet
 
                 $sizeBasedTokens = $null
                 if ($null -ne $metadataDecision)
@@ -656,6 +736,7 @@
                     -ExcludePattern $ExcludePattern `
                     -MaxFileBytes $maxFileBytes `
                     -FallbackEncodingCodePage $FallbackEncodingCodePage `
+                    -IgnoreRuleSet $ignoreRuleSet `
                     -MetadataOnly $true `
                     -EstimateTokens:$estimateInPass1 `
                     -TokenizerModel $TokenizerModel
@@ -664,7 +745,7 @@
             }
         }
 
-        # 8. Pass 2: Read verified readable file contents before finalizing counts and summaries
+        # 9. Pass 2: Read verified readable file contents before finalizing counts and summaries
         $utf8NoBom = New-Object System.Text.UTF8Encoding($false)
         $jsonFilesList = $null
         [long]$sectionDFramingTokens = 0L
@@ -688,6 +769,7 @@
                         -ExcludePattern $ExcludePattern `
                         -MaxFileBytes $maxFileBytes `
                         -FallbackEncodingCodePage $FallbackEncodingCodePage `
+                        -IgnoreRuleSet $ignoreRuleSet `
                         -EstimateTokens:$isEstimateTokens `
                         -TokenizerModel $TokenizerModel
 
@@ -740,6 +822,7 @@
                             -ExcludePattern $ExcludePattern `
                             -MaxFileBytes $maxFileBytes `
                             -FallbackEncodingCodePage $FallbackEncodingCodePage `
+                            -IgnoreRuleSet $ignoreRuleSet `
                             -EstimateTokens:$isEstimateTokens `
                             -TokenizerModel $TokenizerModel
 
@@ -807,7 +890,7 @@
             }
         }
 
-        # 9. Compute final definitive counts, content token total, and exit code
+        # 10. Compute final definitive counts, content token total, and exit code
         $totalDiscovered = $inventoryList.Count
         $textCount = @($inventoryList | Where-Object { $_.Status -eq 'Text' }).Count
         $skippedCount = @($inventoryList | Where-Object { $_.Status -eq 'Skipped' }).Count
@@ -848,7 +931,7 @@
 
         $completionTimeUtc = [DateTime]::UtcNow
 
-        # 10. Emit or stage final report (JSON or Text)
+        # 11. Emit or stage final report (JSON or Text)
         $stdoutOutput = $null
         [long]$estimatedTotalTokensValue = 0L
         if ($isJsonMode)
@@ -929,7 +1012,7 @@
             Remove-Item -LiteralPath $sectionDTempPath -Force -ErrorAction SilentlyContinue
         }
 
-        # 11. Finalize output report atomically when writing to disk
+        # 12. Finalize output report atomically when writing to disk
         if ($shouldWriteToDisk)
         {
             try

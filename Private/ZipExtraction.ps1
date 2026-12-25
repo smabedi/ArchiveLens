@@ -1,4 +1,68 @@
-﻿function Expand-ZipArchiveSafely
+﻿function Read-ZipEntryBytesBounded
+{
+    <#
+    .SYNOPSIS
+    Reads a ZipArchiveEntry stream into memory up to MaxBytes, guarding against spoofed headers and zip bombs.
+    #>
+    [CmdletBinding()]
+    param(
+        [Parameter(Mandatory = $true)]
+        [System.IO.Compression.ZipArchiveEntry]$Entry,
+
+        [Parameter(Mandatory = $true)]
+        [long]$MaxBytes
+    )
+
+    if ($Entry.Length -gt $MaxBytes)
+    {
+        return @{
+            Bytes     = $null
+            ReadError = "Ignore file exceeds maximum allowed size of 1 MB ($($Entry.Length) bytes)."
+        }
+    }
+
+    $inStream = $null
+    $memStream = $null
+    try
+    {
+        $inStream = $Entry.Open()
+        $memStream = [System.IO.MemoryStream]::new()
+        $buffer = New-Object byte[] 8192
+        [long]$totalRead = 0L
+
+        while (($read = $inStream.Read($buffer, 0, $buffer.Length)) -gt 0)
+        {
+            $totalRead += $read
+            if ($totalRead -gt $MaxBytes)
+            {
+                return @{
+                    Bytes     = $null
+                    ReadError = 'Ignore file decompressed stream exceeds maximum allowed size of 1 MB.'
+                }
+            }
+            $memStream.Write($buffer, 0, $read)
+        }
+
+        return @{
+            Bytes     = $memStream.ToArray()
+            ReadError = $null
+        }
+    }
+    catch
+    {
+        return @{
+            Bytes     = $null
+            ReadError = "Failed to read ignore file stream from ZIP: $($_.Exception.Message)"
+        }
+    }
+    finally
+    {
+        if ($null -ne $memStream) { $memStream.Dispose() }
+        if ($null -ne $inStream) { $inStream.Dispose() }
+    }
+}
+
+function Expand-ZipArchiveSafely
 {
     [CmdletBinding()]
     param(
@@ -15,11 +79,25 @@
         [int]$MaxEntryCount,
 
         [Parameter(Mandatory = $true)]
-        [long]$MaxTotalBytes
+        [long]$MaxTotalBytes,
+
+        [Parameter()]
+        [switch]$CollectIgnoreFiles,
+
+        [Parameter()]
+        [switch]$UseGitIgnore,
+
+        [Parameter()]
+        [switch]$NoIgnoreFile,
+
+        [Parameter()]
+        [AllowNull()]
+        [ref]$CollectedIgnoreEntriesRef
     )
 
     $zip = $null
     $discoveredEntries = [System.Collections.Generic.List[PSCustomObject]]::new()
+    $ignoreCandidates = [System.Collections.Generic.List[PSCustomObject]]::new()
     try
     {
         try
@@ -80,7 +158,22 @@
 
             if ($ListOnly)
             {
-                $discoveredEntries.Add([PSCustomObject]@{ RelativePath = $entryName.Replace('\', '/'); SizeBytes = $entry.Length; IsReparse = $false })
+                $normalizedRelPath = ConvertTo-ArchiveRelativePath -RelativePath $entryName
+                $discoveredEntries.Add([PSCustomObject]@{ RelativePath = $normalizedRelPath; SizeBytes = $entry.Length; IsReparse = $false })
+
+                if ($CollectIgnoreFiles)
+                {
+                    $entryLeafName = [System.IO.Path]::GetFileName($normalizedRelPath)
+                    if ((-not $NoIgnoreFile -and [string]::Equals($entryLeafName, '.archivelensignore', [System.StringComparison]::OrdinalIgnoreCase)) -or
+                            ($UseGitIgnore -and [string]::Equals($entryLeafName, '.gitignore', [System.StringComparison]::OrdinalIgnoreCase) -and $normalizedRelPath -notmatch '(^|/)\.git(/|$)'))
+                    {
+                        $ignoreCandidates.Add([PSCustomObject]@{
+                            RelativePath = $normalizedRelPath
+                            LeafName     = $entryLeafName
+                            ZipEntry     = $entry
+                        })
+                    }
+                }
                 continue
             }
 
@@ -137,7 +230,68 @@
             }
         }
 
-        if ($ListOnly) { return $discoveredEntries }
+        if ($ListOnly)
+        {
+            if ($CollectIgnoreFiles -and $null -ne $CollectedIgnoreEntriesRef)
+            {
+                $collectedIgnore = [System.Collections.Generic.List[PSCustomObject]]::new()
+                if ($ignoreCandidates.Count -gt 0)
+                {
+                    $allRelPaths = [string[]]@($discoveredEntries | ForEach-Object { $_.RelativePath })
+                    $singleRootPrefix = Get-ArchiveSingleRootPrefix -RelativePaths $allRelPaths
+
+                    $rootArchiveIgnore = $null
+                    $wrappedArchiveIgnore = $null
+
+                    foreach ($cand in $ignoreCandidates)
+                    {
+                        if ($UseGitIgnore -and [string]::Equals($cand.LeafName, '.gitignore', [System.StringComparison]::OrdinalIgnoreCase))
+                        {
+                            $slashIdx = $cand.RelativePath.LastIndexOf([char]'/')
+                            $baseDir = if ($slashIdx -gt 0) { $cand.RelativePath.Substring(0, $slashIdx) } else { '' }
+                            $readRes = Read-ZipEntryBytesBounded -Entry $cand.ZipEntry -MaxBytes $script:MaxIgnoreFileBytes
+                            $collectedIgnore.Add([PSCustomObject]@{
+                                RelativePath = $cand.RelativePath
+                                BaseDir      = $baseDir
+                                SourceType   = 'GitIgnore'
+                                Bytes        = $readRes.Bytes
+                                ReadError    = $readRes.ReadError
+                            })
+                        }
+                        elseif (-not $NoIgnoreFile -and [string]::Equals($cand.LeafName, '.archivelensignore', [System.StringComparison]::OrdinalIgnoreCase))
+                        {
+                            if ([string]::Equals($cand.RelativePath, '.archivelensignore', [System.StringComparison]::OrdinalIgnoreCase))
+                            {
+                                $rootArchiveIgnore = $cand
+                            }
+                            elseif (-not [string]::IsNullOrWhiteSpace($singleRootPrefix) -and
+                                    [string]::Equals($cand.RelativePath, "$singleRootPrefix/.archivelensignore", [System.StringComparison]::OrdinalIgnoreCase))
+                            {
+                                $wrappedArchiveIgnore = $cand
+                            }
+                        }
+                    }
+
+                    $chosenArchiveIgnore = if ($null -ne $rootArchiveIgnore) { $rootArchiveIgnore } else { $wrappedArchiveIgnore }
+                    if ($null -ne $chosenArchiveIgnore)
+                    {
+                        $ignoreBaseDir = if ($null -ne $rootArchiveIgnore) { '' } else { $singleRootPrefix }
+                        $readRes = Read-ZipEntryBytesBounded -Entry $chosenArchiveIgnore.ZipEntry -MaxBytes $script:MaxIgnoreFileBytes
+                        $collectedIgnore.Add([PSCustomObject]@{
+                            RelativePath = $chosenArchiveIgnore.RelativePath
+                            BaseDir      = $ignoreBaseDir
+                            SourceType   = 'ArchiveIgnore'
+                            Bytes        = $readRes.Bytes
+                            ReadError    = $readRes.ReadError
+                        })
+                    }
+                }
+
+                $CollectedIgnoreEntriesRef.Value = $collectedIgnore.ToArray()
+            }
+
+            return $discoveredEntries
+        }
     }
     finally
     {

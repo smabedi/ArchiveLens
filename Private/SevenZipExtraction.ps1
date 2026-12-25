@@ -74,7 +74,7 @@
                 }
                 else
                 {
-                    $currentEntry.Path.Replace('\', '/')
+                    ConvertTo-ArchiveRelativePath -RelativePath $currentEntry.Path
                 }
 
                 $discoveredEntries.Add([PSCustomObject]@{

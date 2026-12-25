@@ -117,3 +117,31 @@ function Test-ChildPathSafe
 
     return $combinedFull.StartsWith($normalizedRoot, [System.StringComparison]::OrdinalIgnoreCase)
 }
+
+function ConvertTo-ArchiveRelativePath
+{
+    <#
+    .SYNOPSIS
+    Normalizes an archive entry path to forward slashes and strips harmless leading './' segments
+    so fast -ListOnly and disk-extracted relative paths match identically.
+    #>
+    [CmdletBinding()]
+    param(
+        [Parameter(Mandatory = $true)]
+        [AllowEmptyString()]
+        [string]$RelativePath
+    )
+
+    if ([string]::IsNullOrEmpty($RelativePath))
+    {
+        return ''
+    }
+
+    $norm = $RelativePath.Replace('\', '/')
+    while ($norm.StartsWith('./'))
+    {
+        $norm = $norm.Substring(2)
+    }
+
+    return $norm.TrimStart('/')
+}

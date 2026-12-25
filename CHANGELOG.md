@@ -5,6 +5,23 @@ All notable changes to **ArchiveLens** will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.7.0] - 2026-12-25
+
+### Added
+- `.gitignore`-compliant exclusion engine (`Private/IgnoreEngine.ps1`) supporting automatic `.archivelensignore` discovery, opt-in archive `.gitignore` evaluation (`-UseGitIgnore`), explicit custom ignore files (`-IgnoreFile`), an audit escape hatch (`-NoIgnoreFile`), and optional POSIX case-sensitive matching (`-CaseSensitiveIgnore`, case-insensitive by default on Windows).
+- Full `.gitignore` pattern semantics: comments (`#` and escaped `\#`), unescaped trailing space stripping (`\ ` preserved), negation (`!` with directory-pruning semantics), directory-only trailing `/`, root/internal `/` anchoring, multi-segment `**` (`**/temp/**`, `logs/**/*.log`, `a/**/b`), single-segment `*` / `?`, and character classes `[a-z]` / `[!a-z]`, executed via a lazy-compiled linear-time C# 5.0 matcher (with pure PowerShell fallback) immune to regex ReDoS backtracking.
+- Strict layered precedence (last-match-wins) that always prioritizes `.archivelensignore` over `.gitignore`: (1) archive `.gitignore` files when `-UseGitIgnore` is set (shallowest to deepest, excluding `.git/`), (2) archive root or single-root-wrapper `.archivelensignore`, (3) host directory `.archivelensignore`, and (4) explicit `-IgnoreFile`.
+- Authoritative OPSEC enforcement: default `.git` exclusion (unless `-IncludeGit`), `-ExcludeSensitive`, and explicit CLI `-ExcludePattern` execute before the ignore engine so untrusted `!` negation rules (such as `!.env`) can never un-exclude protected files.
+- Untrusted input guards capping ignore files at `1 MB` and validating strict text decoding (rejecting binary/NUL payloads; auto-discovered invalid ignore files warn and skip safely, while invalid explicit `-IgnoreFile` fails fast with `InvalidDataException` or `FileNotFoundException`).
+- Zero-extraction in-memory `.archivelensignore` and `.gitignore` stream reading for `.zip` archives during fast `-ListOnly`, plus actionable warnings when archive-embedded ignore files are encountered in 7-Zip formats during fast `-ListOnly` without `-DeepScan`.
+
+- First-class Windows CMD CLI enhancements in `ArchiveToText.ps1`: built-in `-Help` (`/?`, `-?`, `-h`, `--help`) and `-Version` (`--version`) flags, plus comma-separated `-ExcludePattern` expansion (e.g., `-ExcludePattern "*.min.js,dist/*"`) for multi-pattern exclusions from `cmd.exe`.
+
+### Changed & Fixed
+- Hardened `ArchiveToText.cmd` against current-directory binary hijacking (`setlocal EnableExtensions`, `NoDefaultCurrentDirectoryInExePath=1`, strictly `%PATH%`-based `pwsh.exe` resolution via `%%~$PATH:I`, and explicit `%SystemRoot%\System32\WindowsPowerShell\v1.0\powershell.exe` fallback).
+- Normalized leading `./` segments consistently across fast `-ListOnly` (`Private/ZipExtraction.ps1` and `Private/SevenZipExtraction.ps1`) via `ConvertTo-ArchiveRelativePath` (`Private/PathHelpers.ps1`) so fast dry-runs and extracted scans match identically.
+- Ordered `-ExcludeSensitive` ahead of `-ExcludePattern` and ignore rules in `Get-FileMetadataExclusion` for strict security-first evaluation.
+
 ## [0.6.0] - 2026-12-25
 
 ### Added

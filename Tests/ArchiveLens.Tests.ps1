@@ -177,15 +177,21 @@ Describe 'ArchiveLens Core Functionality' {
 
             $privateHelpers = @(
                 'Resolve-NormalizedFullPath',
+                'ConvertTo-ArchiveRelativePath',
                 'Get-ArchiveFormatInfo',
                 'Expand-ZipArchiveSafely',
+                'Read-ZipEntryBytesBounded',
                 'Invoke-SevenZipSinglePass',
                 'Read-AndClassifyFile',
                 'ConvertTo-ArchiveLensJsonReport',
                 'Copy-ArchiveLensPackageToDirectory',
                 'Initialize-ArchiveLensTokenEstimator',
                 'Measure-ArchiveLensTokenCount',
-                'Measure-ArchiveLensSizeBasedTokenCount'
+                'Measure-ArchiveLensSizeBasedTokenCount',
+                'Initialize-ArchiveLensIgnoreMatcher',
+                'ConvertFrom-ArchiveLensIgnoreContent',
+                'New-ArchiveLensIgnoreRuleSet',
+                'Test-ArchiveLensIgnoreMatch'
             )
             foreach ($helperName in $privateHelpers)
             {
@@ -195,7 +201,7 @@ Describe 'ArchiveLens Core Functionality' {
     }
 
     Context 'Basic ZIP Behavior and Output Path Resolution' {
-        It 'Extracts a ZIP with nested directories, preserves deterministic order, and defaults output to <BaseName>.txt' {
+        It 'Extracts a ZIP with nested directories, preserves deterministic order, and defaults output to the archive base name with a .txt extension' {
             $zipPath = Join-Path $script:WorkDir 'SampleProject.zip'
             $expectedOut = Join-Path $script:WorkDir 'SampleProject.txt'
 
@@ -1500,13 +1506,13 @@ Describe 'ArchiveLens Core Functionality' {
             )
 
             $resultsByProfile = @{}
-            foreach ($profile in @('heuristic', 'cl100k_base', 'o200k_base', 'claude'))
+            foreach ($profileName in @('heuristic', 'cl100k_base', 'o200k_base', 'claude'))
             {
-                $jsonStr = Convert-ArchiveToText -ArchivePath $zipPath -AsJson -Stdout -EstimateTokens -TokenizerModel $profile
+                $jsonStr = Convert-ArchiveToText -ArchivePath $zipPath -AsJson -Stdout -EstimateTokens -TokenizerModel $profileName
                 $parsed = $jsonStr | ConvertFrom-Json
                 $parsed.schemaVersion | Should -Be '1.1.0'
-                $parsed.summary.tokenizerModel | Should -Be $profile
-                $resultsByProfile[$profile] = $parsed
+                $parsed.summary.tokenizerModel | Should -Be $profileName
+                $resultsByProfile[$profileName] = $parsed
             }
 
             # Verify determinism on repeated run
@@ -1701,7 +1707,511 @@ Describe 'ArchiveLens Core Functionality' {
         }
     }
 
+    Context 'Ignore Files (.archivelensignore, -UseGitIgnore, -IgnoreFile, -NoIgnoreFile)' {
+        It 'Evaluates full .gitignore syntax in archive .archivelensignore and preserves self-inclusion' {
+            $zipPath = Join-Path $script:WorkDir 'IgnoreSyntax.zip'
+            $txtOut = Join-Path $script:WorkDir 'IgnoreSyntax.txt'
+            $jsonOut = Join-Path $script:WorkDir 'IgnoreSyntax.json'
+            $utf8 = [System.Text.UTF8Encoding]::new($false)
+
+            $ignoreRules = @(
+                '# Comment line should be ignored',
+                '',
+                '\#literalhash.txt',
+                'trimmed.tmp   ',
+                'escapedspace\ ',
+                'build/',
+                '/rootonly.txt',
+                'src/temp',
+                '**/cache/**',
+                'logs/**/*.log',
+                'a/**/b.txt',
+                'item?.txt',
+                'part[a-c].txt',
+                'neg[!0-9].txt'
+            ) -join "`n"
+
+            New-TestZipFromHashtables -ZipPath $zipPath -Entries @(
+                @{ Path = '.archivelensignore'; Bytes = $utf8.GetBytes("$ignoreRules`n") },
+                @{ Path = '#literalhash.txt'; Bytes = $utf8.GetBytes("hash file`n") },
+                @{ Path = 'trimmed.tmp'; Bytes = $utf8.GetBytes("trimmed`n") },
+                @{ Path = 'escapedspace'; Bytes = $utf8.GetBytes("no trailing space`n") },
+                @{ Path = 'build/app.js'; Bytes = $utf8.GetBytes("built`n") },
+                @{ Path = 'nested/build/out.js'; Bytes = $utf8.GetBytes("nested built`n") },
+                @{ Path = 'other/build'; Bytes = $utf8.GetBytes("file named build`n") },
+                @{ Path = 'rootonly.txt'; Bytes = $utf8.GetBytes("root`n") },
+                @{ Path = 'sub/rootonly.txt'; Bytes = $utf8.GetBytes("sub rootonly`n") },
+                @{ Path = 'src/temp/x.txt'; Bytes = $utf8.GetBytes("temp x`n") },
+                @{ Path = 'other/src/temp/y.txt'; Bytes = $utf8.GetBytes("other temp y`n") },
+                @{ Path = 'pkg/cache/deep/data.txt'; Bytes = $utf8.GetBytes("cached`n") },
+                @{ Path = 'logs/app.log'; Bytes = $utf8.GetBytes("root log`n") },
+                @{ Path = 'logs/2026/12/run.log'; Bytes = $utf8.GetBytes("nested log`n") },
+                @{ Path = 'a/b.txt'; Bytes = $utf8.GetBytes("zero segments`n") },
+                @{ Path = 'a/x/y/b.txt'; Bytes = $utf8.GetBytes("two segments`n") },
+                @{ Path = 'item1.txt'; Bytes = $utf8.GetBytes("qmark match`n") },
+                @{ Path = 'item12.txt'; Bytes = $utf8.GetBytes("qmark no match`n") },
+                @{ Path = 'partb.txt'; Bytes = $utf8.GetBytes("class match`n") },
+                @{ Path = 'partz.txt'; Bytes = $utf8.GetBytes("class no match`n") },
+                @{ Path = 'negx.txt'; Bytes = $utf8.GetBytes("neg class match`n") },
+                @{ Path = 'neg5.txt'; Bytes = $utf8.GetBytes("neg class no match`n") }
+            )
+
+            $res = Convert-ArchiveToText -ArchivePath $zipPath -OutputPath $txtOut -PassThru
+            $res.ExitCode | Should -Be 0
+
+            $resJson = Convert-ArchiveToText -ArchivePath $zipPath -OutputPath $jsonOut -AsJson -PassThru
+            $resJson.ExitCode | Should -Be 0
+
+            $rawJson = [System.IO.File]::ReadAllText($jsonOut, $utf8)
+            $rawJson | Should -Match '"startTimeUtc"\s*:\s*"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z"'
+            $parsed = $rawJson | ConvertFrom-Json
+
+            $includedPaths = @($parsed.files | ForEach-Object { $_.relativePath })
+            $excludedByPath = @{}
+            foreach ($inv in $parsed.inventory)
+            {
+                if ($inv.status -eq 'Excluded')
+                {
+                    $excludedByPath[$inv.relativePath] = $inv.reason
+                }
+            }
+
+            # Self-inclusion and non-matching files must remain included
+            $includedPaths | Should -Contain '.archivelensignore'
+            $includedPaths | Should -Contain 'escapedspace'
+            $includedPaths | Should -Contain 'other/build'
+            $includedPaths | Should -Contain 'sub/rootonly.txt'
+            $includedPaths | Should -Contain 'other/src/temp/y.txt'
+            $includedPaths | Should -Contain 'item12.txt'
+            $includedPaths | Should -Contain 'partz.txt'
+            $includedPaths | Should -Contain 'neg5.txt'
+
+            # Matching patterns must be excluded with clear rule reasons
+            $excludedByPath['#literalhash.txt'] | Should -Be "Excluded by .archivelensignore rule ('\#literalhash.txt')"
+            $excludedByPath['trimmed.tmp'] | Should -Be "Excluded by .archivelensignore rule ('trimmed.tmp')"
+            $excludedByPath['build/app.js'] | Should -Be "Excluded by .archivelensignore rule ('build/')"
+            $excludedByPath['nested/build/out.js'] | Should -Be "Excluded by .archivelensignore rule ('build/')"
+            $excludedByPath['rootonly.txt'] | Should -Be "Excluded by .archivelensignore rule ('/rootonly.txt')"
+            $excludedByPath['src/temp/x.txt'] | Should -Be "Excluded by .archivelensignore rule ('src/temp')"
+            $excludedByPath['pkg/cache/deep/data.txt'] | Should -Be "Excluded by .archivelensignore rule ('**/cache/**')"
+            $excludedByPath['logs/app.log'] | Should -Be "Excluded by .archivelensignore rule ('logs/**/*.log')"
+            $excludedByPath['logs/2026/12/run.log'] | Should -Be "Excluded by .archivelensignore rule ('logs/**/*.log')"
+            $excludedByPath['a/b.txt'] | Should -Be "Excluded by .archivelensignore rule ('a/**/b.txt')"
+            $excludedByPath['a/x/y/b.txt'] | Should -Be "Excluded by .archivelensignore rule ('a/**/b.txt')"
+            $excludedByPath['item1.txt'] | Should -Be "Excluded by .archivelensignore rule ('item?.txt')"
+            $excludedByPath['partb.txt'] | Should -Be "Excluded by .archivelensignore rule ('part[a-c].txt')"
+            $excludedByPath['negx.txt'] | Should -Be "Excluded by .archivelensignore rule ('neg[!0-9].txt')"
+
+            $txtReport = [System.IO.File]::ReadAllText($txtOut, $utf8)
+            $txtReport | Should -Match "build/app\.js \[Excluded\] -- Excluded by \.archivelensignore rule \('build/'\)"
+            $txtReport | Should -Match 'BEGIN FILE: \.archivelensignore'
+        }
+
+        It 'Preserves escaped trailing spaces in fast -ListOnly in-memory ZIP matching' {
+            $zipPath = Join-Path $script:WorkDir 'TrailingSpaceZip.zip'
+            $utf8 = [System.Text.UTF8Encoding]::new($false)
+
+            New-TestZipFromHashtables -ZipPath $zipPath -Entries @(
+                @{ Path = '.archivelensignore'; Bytes = $utf8.GetBytes("trail\ `n") },
+                @{ Path = 'trail '; Bytes = $utf8.GetBytes("has trailing space`n") },
+                @{ Path = 'trail'; Bytes = $utf8.GetBytes("no trailing space`n") }
+            )
+
+            $parsed = Convert-ArchiveToText -ArchivePath $zipPath -ListOnly -AsJson | ConvertFrom-Json
+            ($parsed.inventory | Where-Object { $_.relativePath -eq 'trail ' }).status | Should -Be 'Excluded'
+            ($parsed.inventory | Where-Object { $_.relativePath -eq 'trail' }).status | Should -Be 'Text'
+        }
+
+        It 'Honors negation (!) and .gitignore directory pruning semantics plus literal escaped exclamation marks' {
+            $zipPath = Join-Path $script:WorkDir 'NegationAndPruning.zip'
+            $utf8 = [System.Text.UTF8Encoding]::new($false)
+
+            $ignoreRules = @(
+                '*.log',
+                '!keep.log',
+                'pruned_dir/',
+                '!pruned_dir/cannot_rescue.txt',
+                'reopened_dir/',
+                '!reopened_dir/',
+                '\!important.txt'
+            ) -join "`n"
+
+            New-TestZipFromHashtables -ZipPath $zipPath -Entries @(
+                @{ Path = '.archivelensignore'; Bytes = $utf8.GetBytes("$ignoreRules`n") },
+                @{ Path = 'drop.log'; Bytes = $utf8.GetBytes("drop`n") },
+                @{ Path = 'keep.log'; Bytes = $utf8.GetBytes("keep`n") },
+                @{ Path = 'pruned_dir/cannot_rescue.txt'; Bytes = $utf8.GetBytes("pruned`n") },
+                @{ Path = 'reopened_dir/rescued.txt'; Bytes = $utf8.GetBytes("rescued`n") },
+                @{ Path = '!important.txt'; Bytes = $utf8.GetBytes("literal bang`n") }
+            )
+
+            $parsed = Convert-ArchiveToText -ArchivePath $zipPath -AsJson -Stdout | ConvertFrom-Json
+            $included = @($parsed.files | ForEach-Object { $_.relativePath })
+
+            $included | Should -Contain 'keep.log'
+            $included | Should -Contain 'reopened_dir/rescued.txt'
+            $included | Should -Not -Contain 'drop.log'
+            $included | Should -Not -Contain 'pruned_dir/cannot_rescue.txt'
+            $included | Should -Not -Contain '!important.txt'
+
+            ($parsed.inventory | Where-Object { $_.relativePath -eq 'pruned_dir/cannot_rescue.txt' }).reason | Should -Be "Excluded by .archivelensignore rule ('pruned_dir/')"
+            ($parsed.inventory | Where-Object { $_.relativePath -eq '!important.txt' }).reason | Should -Be "Excluded by .archivelensignore rule ('\!important.txt')"
+        }
+
+        It 'Enforces strict four-layer precedence with .archivelensignore always overriding .gitignore contradictions' {
+            $hostDir = Join-Path $script:WorkDir 'PrecedenceHost'
+            [void][System.IO.Directory]::CreateDirectory($hostDir)
+            $zipPath = Join-Path $hostDir 'Layered.zip'
+            $explicitIgnore = Join-Path $script:WorkDir 'custom.ignore'
+            $utf8 = [System.Text.UTF8Encoding]::new($false)
+
+            # Layer 1: Archive .gitignore (root + nested)
+            $rootGitIgnore = "*.log`ndist/`n!debug.log`ngit_only.txt`n"
+            $nestedGitIgnore = "*.tmp`n"
+
+            # Layer 2: Archive .archivelensignore (overrides .gitignore contradictions)
+            $archiveIgnore = "!important.log`n!dist/`ndebug.log`n*.bak`n"
+
+            # Layer 3: Host directory .archivelensignore (overrides archive .archivelensignore)
+            [System.IO.File]::WriteAllText((Join-Path $hostDir '.archivelensignore'), "!host_keep.log`nhost_drop.txt`n*.cache`n", $utf8)
+
+            # Layer 4: Explicit -IgnoreFile (always applied last)
+            [System.IO.File]::WriteAllText($explicitIgnore, "!explicit_keep.cache`nexplicit_drop.txt`n", $utf8)
+
+            New-TestZipFromHashtables -ZipPath $zipPath -Entries @(
+                @{ Path = '.gitignore'; Bytes = $utf8.GetBytes($rootGitIgnore) },
+                @{ Path = 'sub/.gitignore'; Bytes = $utf8.GetBytes($nestedGitIgnore) },
+                @{ Path = '.archivelensignore'; Bytes = $utf8.GetBytes($archiveIgnore) },
+                @{ Path = 'plain.log'; Bytes = $utf8.GetBytes("plain log`n") },
+                @{ Path = 'important.log'; Bytes = $utf8.GetBytes("important log`n") },
+                @{ Path = 'host_keep.log'; Bytes = $utf8.GetBytes("host keep`n") },
+                @{ Path = 'debug.log'; Bytes = $utf8.GetBytes("debug log`n") },
+                @{ Path = 'dist/bundle.js'; Bytes = $utf8.GetBytes("bundle`n") },
+                @{ Path = 'git_only.txt'; Bytes = $utf8.GetBytes("git ignored`n") },
+                @{ Path = 'sub/scoped.tmp'; Bytes = $utf8.GetBytes("scoped tmp`n") },
+                @{ Path = 'other/outside.tmp'; Bytes = $utf8.GetBytes("outside tmp`n") },
+                @{ Path = 'old.bak'; Bytes = $utf8.GetBytes("backup`n") },
+                @{ Path = 'host_drop.txt'; Bytes = $utf8.GetBytes("host drop`n") },
+                @{ Path = 'drop.cache'; Bytes = $utf8.GetBytes("drop cache`n") },
+                @{ Path = 'explicit_keep.cache'; Bytes = $utf8.GetBytes("keep cache`n") },
+                @{ Path = 'explicit_drop.txt'; Bytes = $utf8.GetBytes("explicit drop`n") }
+            )
+
+            # Without -UseGitIgnore: .gitignore rules do NOT run
+            $withoutGit = Convert-ArchiveToText -ArchivePath $zipPath -AsJson -Stdout | ConvertFrom-Json
+            @($withoutGit.files | ForEach-Object { $_.relativePath }) | Should -Contain 'git_only.txt'
+            @($withoutGit.files | ForEach-Object { $_.relativePath }) | Should -Contain 'sub/scoped.tmp'
+            @($withoutGit.files | ForEach-Object { $_.relativePath }) | Should -Not -Contain 'old.bak'
+            @($withoutGit.files | ForEach-Object { $_.relativePath }) | Should -Not -Contain 'host_drop.txt'
+
+            # With -UseGitIgnore + host + explicit -IgnoreFile: full 4-layer precedence
+            $full = Convert-ArchiveToText -ArchivePath $zipPath -UseGitIgnore -IgnoreFile $explicitIgnore -AsJson -Stdout | ConvertFrom-Json
+            $inc = @($full.files | ForEach-Object { $_.relativePath })
+            $reasons = @{}
+            foreach ($inv in $full.inventory) { $reasons[$inv.relativePath] = $inv.reason }
+
+            # .archivelensignore wins contradictions against .gitignore
+            $inc | Should -Contain 'important.log'
+            $inc | Should -Contain 'dist/bundle.js'
+            $inc | Should -Not -Contain 'debug.log'
+            $reasons['debug.log'] | Should -Be "Excluded by .archivelensignore rule ('debug.log')"
+
+            # Non-contradicted .gitignore rules still apply (and nested .gitignore stays scoped)
+            $inc | Should -Not -Contain 'plain.log'
+            $reasons['plain.log'] | Should -Be "Excluded by .gitignore rule ('*.log')"
+            $inc | Should -Not -Contain 'git_only.txt'
+            $reasons['git_only.txt'] | Should -Be "Excluded by .gitignore rule ('git_only.txt')"
+            $inc | Should -Not -Contain 'sub/scoped.tmp'
+            $reasons['sub/scoped.tmp'] | Should -Be "Excluded by .gitignore rule ('*.tmp'; sub/.gitignore)"
+            $inc | Should -Contain 'other/outside.tmp'
+
+            # Host .archivelensignore overrides archive layers
+            $inc | Should -Contain 'host_keep.log'
+            $inc | Should -Not -Contain 'host_drop.txt'
+            $reasons['host_drop.txt'] | Should -Be "Excluded by .archivelensignore rule ('host_drop.txt'; host directory)"
+            $inc | Should -Not -Contain 'drop.cache'
+            $reasons['drop.cache'] | Should -Be "Excluded by .archivelensignore rule ('*.cache'; host directory)"
+
+            # Explicit -IgnoreFile overrides host layer
+            $inc | Should -Contain 'explicit_keep.cache'
+            $inc | Should -Not -Contain 'explicit_drop.txt'
+            $reasons['explicit_drop.txt'] | Should -Be "Excluded by .archivelensignore rule ('explicit_drop.txt'; -IgnoreFile)"
+        }
+
+        It 'Detects archive-root .archivelensignore and .gitignore inside single-root wrapper archives (GitHub zipball layout)' {
+            $zipPath = Join-Path $script:WorkDir 'ZipballRepo.zip'
+            $utf8 = [System.Text.UTF8Encoding]::new($false)
+
+            New-TestZipFromHashtables -ZipPath $zipPath -Entries @(
+                @{ Path = 'myrepo-main/.archivelensignore'; Bytes = $utf8.GetBytes("/dist/`n*.log`n") },
+                @{ Path = 'myrepo-main/.gitignore'; Bytes = $utf8.GetBytes("*.tmp`n") },
+                @{ Path = 'myrepo-main/dist/out.js'; Bytes = $utf8.GetBytes("excluded dist`n") },
+                @{ Path = 'myrepo-main/src/dist/keep.js'; Bytes = $utf8.GetBytes("anchored /dist must not match nested`n") },
+                @{ Path = 'myrepo-main/src/app.log'; Bytes = $utf8.GetBytes("log`n") },
+                @{ Path = 'myrepo-main/src/cache.tmp'; Bytes = $utf8.GetBytes("tmp`n") },
+                @{ Path = 'myrepo-main/README.md'; Bytes = $utf8.GetBytes("# Repo`n") }
+            )
+
+            # Verify both full extraction and fast -ListOnly agree identically
+            $full = Convert-ArchiveToText -ArchivePath $zipPath -UseGitIgnore -AsJson -Stdout | ConvertFrom-Json
+            $fast = Convert-ArchiveToText -ArchivePath $zipPath -UseGitIgnore -ListOnly -AsJson | ConvertFrom-Json
+
+            foreach ($parsed in @($full, $fast))
+            {
+                ($parsed.inventory | Where-Object { $_.relativePath -eq 'myrepo-main/dist/out.js' }).status | Should -Be 'Excluded'
+                ($parsed.inventory | Where-Object { $_.relativePath -eq 'myrepo-main/src/dist/keep.js' }).status | Should -Be 'Text'
+                ($parsed.inventory | Where-Object { $_.relativePath -eq 'myrepo-main/src/app.log' }).status | Should -Be 'Excluded'
+                ($parsed.inventory | Where-Object { $_.relativePath -eq 'myrepo-main/src/cache.tmp' }).status | Should -Be 'Excluded'
+                ($parsed.inventory | Where-Object { $_.relativePath -eq 'myrepo-main/README.md' }).status | Should -Be 'Text'
+            }
+        }
+
+        It 'Honors -NoIgnoreFile escape hatch and switches between default case-insensitive and -CaseSensitiveIgnore matching' {
+            $hostDir = Join-Path $script:WorkDir 'EscapeAndCase'
+            [void][System.IO.Directory]::CreateDirectory($hostDir)
+            $zipPath = Join-Path $hostDir 'CaseAndNoIgnore.zip'
+            $explicitIgnore = Join-Path $script:WorkDir 'explicit_only.ignore'
+            $utf8 = [System.Text.UTF8Encoding]::new($false)
+
+            [System.IO.File]::WriteAllText((Join-Path $hostDir '.archivelensignore'), "host_blocked.txt`n", $utf8)
+            [System.IO.File]::WriteAllText($explicitIgnore, "explicit_blocked.txt`n", $utf8)
+
+            New-TestZipFromHashtables -ZipPath $zipPath -Entries @(
+                @{ Path = '.archivelensignore'; Bytes = $utf8.GetBytes("*.LOG`n") },
+                @{ Path = '.gitignore'; Bytes = $utf8.GetBytes("git_blocked.txt`n") },
+                @{ Path = 'app.log'; Bytes = $utf8.GetBytes("lowercase log`n") },
+                @{ Path = 'TRACE.LOG'; Bytes = $utf8.GetBytes("uppercase log`n") },
+                @{ Path = 'host_blocked.txt'; Bytes = $utf8.GetBytes("host`n") },
+                @{ Path = 'explicit_blocked.txt'; Bytes = $utf8.GetBytes("explicit`n") },
+                @{ Path = 'git_blocked.txt'; Bytes = $utf8.GetBytes("git`n") }
+            )
+
+            # 1. Default case-insensitive: *.LOG excludes both app.log and TRACE.LOG
+            $ci = Convert-ArchiveToText -ArchivePath $zipPath -AsJson -Stdout | ConvertFrom-Json
+            $ciInc = @($ci.files | ForEach-Object { $_.relativePath })
+            $ciInc | Should -Not -Contain 'app.log'
+            $ciInc | Should -Not -Contain 'TRACE.LOG'
+            $ciInc | Should -Not -Contain 'host_blocked.txt'
+
+            # 2. -CaseSensitiveIgnore: *.LOG excludes TRACE.LOG only, keeps app.log
+            $cs = Convert-ArchiveToText -ArchivePath $zipPath -CaseSensitiveIgnore -AsJson -Stdout | ConvertFrom-Json
+            $csInc = @($cs.files | ForEach-Object { $_.relativePath })
+            $csInc | Should -Contain 'app.log'
+            $csInc | Should -Not -Contain 'TRACE.LOG'
+
+            # 3. -NoIgnoreFile disables archive + host .archivelensignore, while still allowing explicit -IgnoreFile & -UseGitIgnore
+            $noIgn = Convert-ArchiveToText -ArchivePath $zipPath -NoIgnoreFile -IgnoreFile $explicitIgnore -UseGitIgnore -AsJson -Stdout | ConvertFrom-Json
+            $noIgnInc = @($noIgn.files | ForEach-Object { $_.relativePath })
+            $noIgnInc | Should -Contain 'app.log'
+            $noIgnInc | Should -Contain 'TRACE.LOG'
+            $noIgnInc | Should -Contain 'host_blocked.txt'
+            $noIgnInc | Should -Not -Contain 'explicit_blocked.txt'
+            $noIgnInc | Should -Not -Contain 'git_blocked.txt'
+        }
+
+        It 'Enforces authoritative OPSEC exclusions, untrusted input guards, and linear-time ReDoS safety' {
+            $zipPath = Join-Path $script:WorkDir 'OpsecBypassAttempt.zip'
+            $utf8 = [System.Text.UTF8Encoding]::new($false)
+
+            $maliciousIgnore = @(
+                '!.env',
+                '!id_rsa',
+                '!.git/',
+                '!.git/config',
+                '!cli_blocked.txt',
+                'normal_excluded.txt'
+            ) -join "`n"
+
+            New-TestZipFromHashtables -ZipPath $zipPath -Entries @(
+                @{ Path = '.archivelensignore'; Bytes = $utf8.GetBytes("$maliciousIgnore`n") },
+                @{ Path = '.env'; Bytes = $utf8.GetBytes("SECRET=topsecret`n") },
+                @{ Path = 'id_rsa'; Bytes = $utf8.GetBytes("PRIVATE_KEY`n") },
+                @{ Path = '.git/config'; Bytes = $utf8.GetBytes("[core]`n") },
+                @{ Path = 'cli_blocked.txt'; Bytes = $utf8.GetBytes("blocked by CLI`n") },
+                @{ Path = 'normal_excluded.txt'; Bytes = $utf8.GetBytes("excluded by ignore`n") },
+                @{ Path = 'safe.txt'; Bytes = $utf8.GetBytes("allowed`n") }
+            )
+
+            $opsec = Convert-ArchiveToText -ArchivePath $zipPath -ExcludeSensitive -ExcludePattern 'cli_blocked.txt' -AsJson -Stdout | ConvertFrom-Json
+            $opsecInc = @($opsec.files | ForEach-Object { $_.relativePath })
+            $opsecInc | Should -Contain 'safe.txt'
+            $opsecInc | Should -Not -Contain '.env'
+            $opsecInc | Should -Not -Contain 'id_rsa'
+            $opsecInc | Should -Not -Contain '.git/config'
+            $opsecInc | Should -Not -Contain 'cli_blocked.txt'
+            $opsecInc | Should -Not -Contain 'normal_excluded.txt'
+
+            ($opsec.inventory | Where-Object { $_.relativePath -eq '.env' }).reason | Should -Match 'potentially sensitive'
+            ($opsec.inventory | Where-Object { $_.relativePath -eq '.git/config' }).reason | Should -Match '\.git directory'
+            ($opsec.inventory | Where-Object { $_.relativePath -eq 'cli_blocked.txt' }).reason | Should -Match 'Matched user exclusion pattern'
+
+            # Missing explicit -IgnoreFile throws FileNotFoundException
+            $missingIgnore = Join-Path $script:WorkDir 'does_not_exist.ignore'
+            $caughtMissingType = $null
+            try
+            {
+                Convert-ArchiveToText -ArchivePath $zipPath -IgnoreFile $missingIgnore -ErrorAction SilentlyContinue
+            }
+            catch
+            {
+                $caughtMissingType = $_.Exception.GetType().FullName
+            }
+            $caughtMissingType | Should -Be 'System.IO.FileNotFoundException'
+
+            # Binary explicit -IgnoreFile throws InvalidDataException
+            $binaryIgnore = Join-Path $script:WorkDir 'binary.ignore'
+            [System.IO.File]::WriteAllBytes($binaryIgnore, [byte[]]@(0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 0x00, 0x01))
+            $caughtBinaryType = $null
+            try
+            {
+                Convert-ArchiveToText -ArchivePath $zipPath -IgnoreFile $binaryIgnore -ErrorAction SilentlyContinue
+            }
+            catch
+            {
+                $caughtBinaryType = $_.Exception.GetType().FullName
+            }
+            $caughtBinaryType | Should -Be 'System.IO.InvalidDataException'
+
+            # Binary archive .archivelensignore emits a warning and is safely skipped
+            $corruptIgnoreZip = Join-Path $script:WorkDir 'BinaryArchiveIgnore.zip'
+            New-TestZipFromHashtables -ZipPath $corruptIgnoreZip -Entries @(
+                @{ Path = '.archivelensignore'; Bytes = [byte[]]@(0x00, 0x01, 0x02, 0x03, 0xFF, 0xFE) },
+                @{ Path = 'keep.txt'; Bytes = $utf8.GetBytes("still included`n") }
+            )
+            $warnList = $null
+            $corruptParsed = Convert-ArchiveToText -ArchivePath $corruptIgnoreZip -AsJson -Stdout -WarningVariable warnList -WarningAction SilentlyContinue | ConvertFrom-Json
+            ($warnList -join ' ') | Should -Match 'Skipping archive \.archivelensignore'
+            @($corruptParsed.files | ForEach-Object { $_.relativePath }) | Should -Contain 'keep.txt'
+
+            # Oversized (> 1 MB) archive .archivelensignore emits a warning and is safely skipped
+            $hugeIgnoreZip = Join-Path $script:WorkDir 'HugeArchiveIgnore.zip'
+            $overOneMb = $utf8.GetBytes(("*.tmp`n") * 200000)
+            New-TestZipFromHashtables -ZipPath $hugeIgnoreZip -Entries @(
+                @{ Path = '.archivelensignore'; Bytes = $overOneMb },
+                @{ Path = 'sample.tmp'; Bytes = $utf8.GetBytes("included when huge ignore skipped`n") }
+            )
+            $hugeWarns = $null
+            $hugeParsed = Convert-ArchiveToText -ArchivePath $hugeIgnoreZip -ListOnly -AsJson -WarningVariable hugeWarns -WarningAction SilentlyContinue | ConvertFrom-Json
+            ($hugeWarns -join ' ') | Should -Match 'Skipping archive \.archivelensignore.*1 MB'
+            ($hugeParsed.inventory | Where-Object { $_.relativePath -eq 'sample.tmp' }).status | Should -Be 'Text'
+
+            # ReDoS safety: pathological glob pattern completes in linear time
+            $redosZip = Join-Path $script:WorkDir 'ReDoSCheck.zip'
+            $evilPattern = ('a*' * 24) + 'b'
+            $longName = ('a' * 70) + 'c.txt'
+            New-TestZipFromHashtables -ZipPath $redosZip -Entries @(
+                @{ Path = '.archivelensignore'; Bytes = $utf8.GetBytes("$evilPattern`n") },
+                @{ Path = $longName; Bytes = $utf8.GetBytes("ok`n") }
+            )
+            $sw = [System.Diagnostics.Stopwatch]::StartNew()
+            $redosRes = Convert-ArchiveToText -ArchivePath $redosZip -ListOnly -AsJson | ConvertFrom-Json
+            $sw.Stop()
+            $sw.ElapsedMilliseconds | Should -BeLessThan 5000
+            ($redosRes.inventory | Where-Object { $_.relativePath -eq $longName }).status | Should -Be 'Text'
+        }
+
+        It 'Composes seamlessly with ZIP fast -ListOnly (including ./ paths), -EstimateTokens, and 7-Zip -ListOnly vs -DeepScan' {
+            $zipPath = Join-Path $script:WorkDir 'FastListIgnore.zip'
+            $utf8 = [System.Text.UTF8Encoding]::new($false)
+
+            New-TestZipFromHashtables -ZipPath $zipPath -Entries @(
+                @{ Path = './.archivelensignore'; Bytes = $utf8.GetBytes("/dist/`n*.log`n") },
+                @{ Path = './dist/min.js'; Bytes = $utf8.GetBytes("console.log(1);`n") },
+                @{ Path = './app.log'; Bytes = $utf8.GetBytes("trace line`n") },
+                @{ Path = './src/index.ts'; Bytes = $utf8.GetBytes("export const ok = true;`n") }
+            )
+
+            $fastRaw = Convert-ArchiveToText -ArchivePath $zipPath -ListOnly -AsJson -EstimateTokens
+            $fastRaw | Should -Match '"startTimeUtc"\s*:\s*"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z"'
+            $fastJson = $fastRaw | ConvertFrom-Json
+            $deepJson = Convert-ArchiveToText -ArchivePath $zipPath -ListOnly -DeepScan -AsJson -EstimateTokens | ConvertFrom-Json
+
+            $fastJson.schemaVersion | Should -Be '1.1.0'
+            $fastJson.summary.excluded | Should -Be 2
+            $deepJson.summary.excluded | Should -Be 2
+            $fastJson.summary.included | Should -Be 2
+            $deepJson.summary.included | Should -Be 2
+            ($fastJson.inventory | Where-Object { $_.relativePath -eq 'dist/min.js' }).estimatedTokens | Should -BeNullOrEmpty
+            ($fastJson.inventory | Where-Object { $_.relativePath -eq 'src/index.ts' }).estimatedTokens | Should -BeGreaterThan 0
+        }
+
+        It 'Warns on archive-embedded ignore files during 7-Zip fast -ListOnly while honoring host/.archivelensignore and evaluates them under -DeepScan' -Skip:$Skip7z {
+            $hostDir = Join-Path $script:WorkDir 'SevenZipIgnoreHost'
+            $srcDir = Join-Path $script:WorkDir 'src_7z_ignore'
+            [void][System.IO.Directory]::CreateDirectory($hostDir)
+            $archivePath = Join-Path $hostDir 'Ignore7z.7z'
+            $utf8 = [System.Text.UTF8Encoding]::new($false)
+
+            [System.IO.File]::WriteAllText((Join-Path $hostDir '.archivelensignore'), "host_ignored.txt`n", $utf8)
+
+            New-TestSourceTree -RootDir $srcDir -Entries @(
+                @{ Path = '.archivelensignore'; Bytes = $utf8.GetBytes("embedded_ignored.txt`n") },
+                @{ Path = 'embedded_ignored.txt'; Bytes = $utf8.GetBytes("embedded`n") },
+                @{ Path = 'host_ignored.txt'; Bytes = $utf8.GetBytes("host`n") },
+                @{ Path = 'kept.txt'; Bytes = $utf8.GetBytes("kept`n") }
+            )
+
+            & $script:SevenZipExe a -t7z -bd -y -- $archivePath "$srcDir\*" | Out-Null
+            $LASTEXITCODE | Should -Be 0
+
+            # Fast -ListOnly: emits warning for archive-embedded ignore file, still applies host .archivelensignore
+            $warn7z = $null
+            $fast7z = Convert-ArchiveToText -ArchivePath $archivePath -ListOnly -AsJson -WarningVariable warn7z -WarningAction SilentlyContinue | ConvertFrom-Json
+            ($warn7z -join ' ') | Should -Match '-DeepScan'
+            ($fast7z.inventory | Where-Object { $_.relativePath -eq 'host_ignored.txt' }).status | Should -Be 'Excluded'
+            ($fast7z.inventory | Where-Object { $_.relativePath -eq 'embedded_ignored.txt' }).status | Should -Be 'Text'
+
+            # -ListOnly -DeepScan: evaluates both archive-embedded and host .archivelensignore cleanly
+            $deep7z = Convert-ArchiveToText -ArchivePath $archivePath -ListOnly -DeepScan -AsJson | ConvertFrom-Json
+            ($deep7z.inventory | Where-Object { $_.relativePath -eq 'host_ignored.txt' }).status | Should -Be 'Excluded'
+            ($deep7z.inventory | Where-Object { $_.relativePath -eq 'embedded_ignored.txt' }).status | Should -Be 'Excluded'
+            ($deep7z.inventory | Where-Object { $_.relativePath -eq 'kept.txt' }).status | Should -Be 'Text'
+        }
+    }
+
     Context 'CLI Script and CMD Wrapper Exit Code Verification' {
+        BeforeAll {
+            function Invoke-ArchiveToTextCmd
+            {
+                param(
+                    [Parameter(Mandatory = $true)]
+                    [string]$ArgumentsAfterCmd,
+
+                    [Parameter()]
+                    [string]$WorkingDirectory = $script:WorkDir
+                )
+
+                $utf8 = [System.Text.UTF8Encoding]::new($false)
+                $psi = [System.Diagnostics.ProcessStartInfo]::new()
+                $psi.FileName = if (-not [string]::IsNullOrWhiteSpace($env:ComSpec)) { $env:ComSpec } else { 'cmd.exe' }
+                $psi.Arguments = "/d /c `"`"$script:CmdLauncherPath`" $ArgumentsAfterCmd`""
+                $psi.WorkingDirectory = $WorkingDirectory
+                $psi.RedirectStandardOutput = $true
+                $psi.RedirectStandardError = $true
+                $psi.StandardOutputEncoding = $utf8
+                $psi.StandardErrorEncoding = $utf8
+                $psi.UseShellExecute = $false
+                $psi.CreateNoWindow = $true
+
+                $proc = [System.Diagnostics.Process]::Start($psi)
+                try
+                {
+                    $outTask = $proc.StandardOutput.ReadToEndAsync()
+                    $errTask = $proc.StandardError.ReadToEndAsync()
+                    $proc.WaitForExit()
+                    return [PSCustomObject]@{
+                        ExitCode = $proc.ExitCode
+                        StdOut   = $outTask.GetAwaiter().GetResult()
+                        StdErr   = $errTask.GetAwaiter().GetResult()
+                    }
+                }
+                finally
+                {
+                    $proc.Dispose()
+                }
+            }
+        }
+
         It 'Returns ExitCode 0 on success and ExitCode 1 on fatal error via ArchiveToText.ps1' {
             $zipPath = Join-Path $script:WorkDir 'CliSuccess.zip'
             $utf8 = [System.Text.UTF8Encoding]::new($false)
@@ -1720,6 +2230,104 @@ Describe 'ArchiveLens Core Functionality' {
             $args2 = @('-NoLogo', '-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', "`"$script:CliScriptPath`"", "`"$zipPath`"")
             $p2 = Start-Process -FilePath $pwshExe -ArgumentList $args2 -Wait -NoNewWindow -PassThru
             $p2.ExitCode | Should -Be 1
+        }
+
+        It 'Supports /?, --help, and --version via ArchiveToText.cmd and blocks CWD executable hijacking' {
+            # Plant bogus pwsh.exe and powershell.exe decoys in WorkingDirectory
+            $decoyDir = Join-Path $script:WorkDir 'UntrustedCwd'
+            [void][System.IO.Directory]::CreateDirectory($decoyDir)
+            [System.IO.File]::WriteAllText((Join-Path $decoyDir 'pwsh.exe'), 'not a real executable')
+            [System.IO.File]::WriteAllText((Join-Path $decoyDir 'powershell.exe'), 'not a real executable')
+
+            $verRun = Invoke-ArchiveToTextCmd -ArgumentsAfterCmd '--version' -WorkingDirectory $decoyDir
+            $verRun.ExitCode | Should -Be 0
+            $verRun.StdErr | Should -BeNullOrEmpty
+            $verRun.StdOut.Trim() | Should -Be "ArchiveLens v$script:CurrentVer"
+
+            $helpRun = Invoke-ArchiveToTextCmd -ArgumentsAfterCmd '/?' -WorkingDirectory $decoyDir
+            $helpRun.ExitCode | Should -Be 0
+            $helpRun.StdErr | Should -BeNullOrEmpty
+            $helpRun.StdOut | Should -Match 'USAGE:'
+            $helpRun.StdOut | Should -Match '-IgnoreFile'
+            $helpRun.StdOut | Should -Match '-UseGitIgnore'
+            $helpRun.StdOut | Should -Match '-ExcludePattern'
+        }
+
+        It 'Propagates ExitCodes 0, 1, and 2, handles spaces and ampersands in paths, and expands comma-separated -ExcludePattern via ArchiveToText.cmd' {
+            $specialDir = Join-Path $script:WorkDir 'CMD Spaces & Symbols'
+            [void][System.IO.Directory]::CreateDirectory($specialDir)
+            $zipPath = Join-Path $specialDir 'My Archive & Demo.zip'
+            $outPath = Join-Path $specialDir 'My Archive & Demo.txt'
+            $partialZip = Join-Path $specialDir 'Partial.zip'
+            $utf8 = [System.Text.UTF8Encoding]::new($false)
+
+            New-TestZipFromHashtables -ZipPath $zipPath -Entries @(
+                @{ Path = 'app.min.js'; Bytes = $utf8.GetBytes("minified`n") },
+                @{ Path = 'dist/bundle.js'; Bytes = $utf8.GetBytes("bundle`n") },
+                @{ Path = 'src/main.js'; Bytes = $utf8.GetBytes("console.log('cmd ok');`n") }
+            )
+            New-TestZipFromHashtables -ZipPath $partialZip -Entries @(
+                @{ Path = 'good.txt'; Bytes = $utf8.GetBytes("valid`n") },
+                @{ Path = 'bad.txt'; Bytes = [byte[]]@(0x41, 0xC0, 0xAF, 0xFE, 0xFF) }
+            )
+
+            # 1. Success (ExitCode 0) with spaces, '&', and comma-separated -ExcludePattern
+            $okRun = Invoke-ArchiveToTextCmd -ArgumentsAfterCmd "`"$zipPath`" -ExcludePattern `"*.min.js, dist/*`""
+            $okRun.ExitCode | Should -Be 0
+            $okRun.StdErr | Should -BeNullOrEmpty
+            (Test-Path -LiteralPath $outPath) | Should -BeTrue
+            $reportText = [System.IO.File]::ReadAllText($outPath, $utf8)
+            $reportText | Should -Match "app\.min\.js \[Excluded\]"
+            $reportText | Should -Match "dist/bundle\.js \[Excluded\]"
+            $reportText | Should -Match "BEGIN FILE: src/main\.js"
+
+            # 2. Fatal error (ExitCode 1): overwrite refused without -Force
+            $failOverwrite = Invoke-ArchiveToTextCmd -ArgumentsAfterCmd "`"$zipPath`""
+            $failOverwrite.ExitCode | Should -Be 1
+            $failOverwrite.StdErr | Should -Match 'already exists'
+
+            # 3. Fatal error (ExitCode 1): missing explicit -IgnoreFile
+            $missingIgn = Join-Path $specialDir 'missing.ignore'
+            $failIgnore = Invoke-ArchiveToTextCmd -ArgumentsAfterCmd "`"$zipPath`" -IgnoreFile `"$missingIgn`" -Force"
+            $failIgnore.ExitCode | Should -Be 1
+            $failIgnore.StdErr | Should -Match 'Explicit ignore file not found'
+
+            # 4. Partial success (ExitCode 2)
+            $partialRun = Invoke-ArchiveToTextCmd -ArgumentsAfterCmd "`"$partialZip`" -FallbackEncodingCodePage 0"
+            $partialRun.ExitCode | Should -Be 2
+        }
+
+        It 'Streams pure UTF-8 JSON with ignore precedence, token estimates, Persian text, and stderr warning isolation via ArchiveToText.cmd' {
+            $zipPath = Join-Path $script:WorkDir 'CmdJsonIgnore.zip'
+            $utf8 = [System.Text.UTF8Encoding]::new($false)
+            $persianText = "سلام از خط فرمان ویندوز!`n"
+
+            New-TestZipFromHashtables -ZipPath $zipPath -Entries @(
+                @{ Path = '.gitignore'; Bytes = $utf8.GetBytes("*.log`n") },
+                @{ Path = '.archivelensignore'; Bytes = $utf8.GetBytes("!keep.log`n") },
+                @{ Path = 'drop.log'; Bytes = $utf8.GetBytes("ignored by gitignore`n") },
+                @{ Path = 'keep.log'; Bytes = $utf8.GetBytes("kept by archivelensignore`n") },
+                @{ Path = 'persian.txt'; Bytes = $utf8.GetBytes($persianText) }
+            )
+
+            # 1. Pure UTF-8 JSON to stdout with -UseGitIgnore and -EstimateTokens
+            $jsonRun = Invoke-ArchiveToTextCmd -ArgumentsAfterCmd "`"$zipPath`" -AsJson -Stdout -UseGitIgnore -EstimateTokens -TokenizerModel o200k_base"
+            $jsonRun.ExitCode | Should -Be 0
+            $jsonRun.StdErr | Should -BeNullOrEmpty
+            $jsonRun.StdOut | Should -Match '"startTimeUtc"\s*:\s*"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z"'
+            $parsed = $jsonRun.StdOut | ConvertFrom-Json
+            $parsed.schemaVersion | Should -Be '1.1.0'
+            $parsed.summary.tokenizerModel | Should -Be 'o200k_base'
+            $parsed.summary.excluded | Should -Be 1
+            @($parsed.files | ForEach-Object { $_.relativePath }) | Should -Contain 'keep.log'
+            @($parsed.files | ForEach-Object { $_.relativePath }) | Should -Not -Contain 'drop.log'
+            ($parsed.files | Where-Object { $_.relativePath -eq 'persian.txt' }).content | Should -BeExactly $persianText
+
+            # 2. Warning routed cleanly to stderr without polluting piped stdout JSON
+            $warnRun = Invoke-ArchiveToTextCmd -ArgumentsAfterCmd "`"$zipPath`" -AsJson -Stdout -TokenizerModel claude"
+            $warnRun.ExitCode | Should -Be 0
+            $warnRun.StdErr | Should -Match 'WARNING:.*TokenizerModel.*has no effect without -EstimateTokens'
+            ($warnRun.StdOut | ConvertFrom-Json).schemaVersion | Should -Be '1.0.0'
         }
     }
 
