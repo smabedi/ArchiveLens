@@ -1041,9 +1041,9 @@ function Format-ArchiveLensIgnoreReason
         'ExplicitIgnore' {
             if (-not [string]::IsNullOrWhiteSpace($Rule.SourceLabel))
             {
-                return "Excluded by .archivelensignore rule ('$($Rule.RawRule)'; -IgnoreFile: $($Rule.SourceLabel))"
+                return "Excluded by .archivelensignore rule ('$($Rule.RawRule)'; -IgnoreFiles: $($Rule.SourceLabel))"
             }
-            return "Excluded by .archivelensignore rule ('$($Rule.RawRule)'; -IgnoreFile)"
+            return "Excluded by .archivelensignore rule ('$($Rule.RawRule)'; -IgnoreFiles)"
         }
         'GitIgnore' {
             if ([string]::Equals($Rule.SourceLabel, '.gitignore', [System.StringComparison]::OrdinalIgnoreCase))
@@ -1064,17 +1064,12 @@ function New-ArchiveLensIgnoreRuleSet
     .SYNOPSIS
     Discovers, validates, and compiles ignore rules in strict precedence order:
       1. Archive .gitignore files (only when -UseGitIgnore is set, shallowest to deepest)
-      2. Archive root (or single-root wrapper) .archivelensignore (unless -NoIgnoreFile)
-      3. Explicit -IgnoreFile entries in exact left-to-right order (always applied last)
+      2. Archive root (or single-root wrapper) .archivelensignore (unless -NoRootIgnore)
+      3. Explicit -IgnoreFiles entries in exact left-to-right order (always applied last)
     Returns $null when zero rules are active.
     #>
     [CmdletBinding()]
     param(
-        [Parameter()]
-        [AllowNull()]
-        [AllowEmptyString()]
-        [string]$ResolvedArchivePath = '',
-
         [Parameter()]
         [AllowEmptyCollection()]
         [object[]]$DiscoveredEntries = @(),
@@ -1092,7 +1087,7 @@ function New-ArchiveLensIgnoreRuleSet
         [switch]$UseGitIgnore,
 
         [Parameter()]
-        [switch]$NoIgnoreFile,
+        [switch]$NoRootIgnore,
 
         [Parameter()]
         [AllowNull()]
@@ -1106,7 +1101,10 @@ function New-ArchiveLensIgnoreRuleSet
         [switch]$SevenZipFastListOnly,
 
         [Parameter()]
-        [string]$ArchiveFormat = ''
+        [string]$ArchiveFormat = '',
+
+        [Parameter()]
+        [switch]$DisableSingleRootWrapperDiscovery
     )
 
     $allRules = [System.Collections.Generic.List[hashtable]]::new()
@@ -1123,7 +1121,14 @@ function New-ArchiveLensIgnoreRuleSet
             }
         }
     }
-    $singleRootPrefix = Get-ArchiveSingleRootPrefix -RelativePaths $relPaths.ToArray()
+    $singleRootPrefix = if ($DisableSingleRootWrapperDiscovery)
+    {
+        $null
+    }
+    else
+    {
+        Get-ArchiveSingleRootPrefix -RelativePaths $relPaths.ToArray()
+    }
 
     # 1. Layer 1 & Layer 2: Archive-embedded .gitignore and .archivelensignore
     if ($SevenZipFastListOnly)
@@ -1147,7 +1152,7 @@ function New-ArchiveLensIgnoreRuleSet
                 }
             }
 
-            if (-not $NoIgnoreFile)
+            if (-not $NoRootIgnore)
             {
                 $isRootArchiveIgnore = [string]::Equals($rp, '.archivelensignore', [System.StringComparison]::OrdinalIgnoreCase)
                 $isWrappedArchiveIgnore = (-not [string]::IsNullOrWhiteSpace($singleRootPrefix)) -and
@@ -1162,7 +1167,7 @@ function New-ArchiveLensIgnoreRuleSet
         if ($skippedEmbedded.Count -gt 0)
         {
             $foundSummary = ($skippedEmbedded | Select-Object -Unique) -join ', '
-            Write-Warning "Archive-embedded ignore file(s) ($foundSummary) detected in $ArchiveFormat archive during fast -ListOnly scan. Pass -DeepScan to evaluate archive-embedded ignore rules for 7-Zip formats (explicit -IgnoreFile rules still apply)."
+            Write-Warning "Archive-embedded ignore file(s) ($foundSummary) detected in $ArchiveFormat archive during fast -ListOnly scan. Pass -DeepScan to evaluate archive-embedded ignore rules for 7-Zip formats (explicit -IgnoreFiles rules still apply)."
         }
     }
     elseif ($null -ne $PreloadedArchiveIgnoreEntries)
@@ -1206,7 +1211,7 @@ function New-ArchiveLensIgnoreRuleSet
             }
         }
 
-        if (-not $NoIgnoreFile -and $null -ne $archiveIgnoreEntry)
+        if (-not $NoRootIgnore -and $null -ne $archiveIgnoreEntry)
         {
             if (-not [string]::IsNullOrWhiteSpace($archiveIgnoreEntry.ReadError))
             {
@@ -1269,7 +1274,7 @@ function New-ArchiveLensIgnoreRuleSet
             }
         }
 
-        if (-not $NoIgnoreFile)
+        if (-not $NoRootIgnore)
         {
             $rootIgnoreEntry = $null
             $wrappedIgnoreEntry = $null
@@ -1308,7 +1313,7 @@ function New-ArchiveLensIgnoreRuleSet
         }
     }
 
-    # 2. Layer 3: Explicit -IgnoreFile entries (always applied last in exact left-to-right order)
+    # 2. Layer 3: Explicit -IgnoreFiles entries (always applied last in exact left-to-right order)
     if ($null -ne $ExplicitIgnoreFiles -and $ExplicitIgnoreFiles.Count -gt 0)
     {
         foreach ($explicitItem in $ExplicitIgnoreFiles)
@@ -1343,7 +1348,7 @@ function New-ArchiveLensIgnoreRuleSet
             {
                 if (Test-Path -LiteralPath $itemPath -PathType Container)
                 {
-                    throw [System.ArgumentException]::new("Explicit -IgnoreFile '$itemPath' points to a directory, not a file.")
+                    throw [System.ArgumentException]::new("Explicit -IgnoreFiles '$itemPath' points to a directory, not a file.")
                 }
 
                 $explicitRead = Read-ArchiveLensIgnoreFileFromDisk -FilePath $itemPath
@@ -1353,7 +1358,7 @@ function New-ArchiveLensIgnoreRuleSet
                 }
                 if (-not $explicitRead.Success)
                 {
-                    throw [System.IO.InvalidDataException]::new("Explicit -IgnoreFile '$itemPath' is invalid: $($explicitRead.Error)")
+                    throw [System.IO.InvalidDataException]::new("Explicit -IgnoreFiles '$itemPath' is invalid: $($explicitRead.Error)")
                 }
                 $itemContent = $explicitRead.Text
             }

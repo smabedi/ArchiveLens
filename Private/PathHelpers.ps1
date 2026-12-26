@@ -173,6 +173,64 @@ function Get-GitHubDefaultOutputPath
     return [System.IO.Path]::GetFullPath([System.IO.Path]::Combine($BaseDirectory, $fileName))
 }
 
+function Get-RemoteRepoDefaultOutputPath
+{
+    <#
+    .SYNOPSIS
+    Computes the default report path for a GitHub, GitLab, or Hamgit repository URL inside the current working directory
+    as <DefaultFileStem>.<ext>.
+    #>
+    [CmdletBinding()]
+    param(
+        [Parameter(Mandatory = $true)]
+        [string]$DefaultFileStem,
+
+        [Parameter()]
+        [string]$Extension = '.txt',
+
+        [Parameter()]
+        [string]$BaseDirectory = (Get-Location).ProviderPath
+    )
+
+    $normalizedExt = if ($Extension.StartsWith('.')) { $Extension } else { ".$Extension" }
+    $fileName = "$DefaultFileStem$normalizedExt"
+    return [System.IO.Path]::GetFullPath([System.IO.Path]::Combine($BaseDirectory, $fileName))
+}
+
+function Get-DirectoryDefaultOutputPath
+{
+    <#
+    .SYNOPSIS
+    Computes the default report path for a local directory as a sibling <FolderName>.<ext> file,
+    falling back to <BaseDirectory>\Drive_<Letter>.<ext> when scanning a drive root.
+    #>
+    [CmdletBinding()]
+    param(
+        [Parameter(Mandatory = $true)]
+        [string]$DirectoryPath,
+
+        [Parameter()]
+        [string]$Extension = '.txt',
+
+        [Parameter()]
+        [string]$BaseDirectory = (Get-Location).ProviderPath
+    )
+
+    $normalizedExt = if ($Extension.StartsWith('.')) { $Extension } else { ".$Extension" }
+    $fullDir = [System.IO.Path]::GetFullPath($DirectoryPath).TrimEnd('\', '/')
+    $parentDir = [System.IO.Path]::GetDirectoryName($fullDir)
+    $folderName = [System.IO.Path]::GetFileName($fullDir)
+
+    if ([string]::IsNullOrWhiteSpace($parentDir) -or [string]::IsNullOrWhiteSpace($folderName))
+    {
+        $drivePart = ($fullDir -replace '[^A-Za-z0-9_-]', '')
+        $fallbackStem = if (-not [string]::IsNullOrWhiteSpace($drivePart)) { "Drive_$drivePart" } else { 'DirectoryReport' }
+        return [System.IO.Path]::GetFullPath([System.IO.Path]::Combine($BaseDirectory, "$fallbackStem$normalizedExt"))
+    }
+
+    return [System.IO.Path]::GetFullPath([System.IO.Path]::Combine($parentDir, "$folderName$normalizedExt"))
+}
+
 function Remove-ArchiveSingleRootPrefix
 {
     <#
