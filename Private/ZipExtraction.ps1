@@ -238,7 +238,7 @@ function Expand-ZipArchiveSafely
         [switch]$UseGitIgnore,
 
         [Parameter()]
-        [switch]$NoIgnoreFile,
+        [switch]$NoRootIgnore,
 
         [Parameter()]
         [AllowNull()]
@@ -269,7 +269,8 @@ function Expand-ZipArchiveSafely
             )
         }
 
-        [long]$cumulativeBytes = 0
+        [long]$cumulativeBytes = 0L
+        [long]$actualWrittenBytes = 0L
         $normalizedRoot = [System.IO.Path]::GetFullPath($DestinationDirectory).TrimEnd('\', '/') + [System.IO.Path]::DirectorySeparatorChar
 
         foreach ($entry in $zip.Entries)
@@ -283,12 +284,19 @@ function Expand-ZipArchiveSafely
                 )
             }
 
-            # Skip directory entries (entries ending with / or \)
-            if ($entryName.EndsWith('/') -or $entryName.EndsWith('\') -or ($entry.Length -eq 0 -and [string]::IsNullOrEmpty($entry.Name)))
+            $normalizedRelPath = ConvertTo-ArchiveRelativePath -RelativePath $entryName
+
+            # Skip directory entries (trailing slash/backslash, empty name, or literal '.')
+            $isDirectoryEntry = $entryName.EndsWith('/') -or $entryName.EndsWith('\') -or
+                    ($entry.Length -eq 0 -and [string]::IsNullOrEmpty($entry.Name)) -or
+                    [string]::IsNullOrEmpty($normalizedRelPath) -or
+                    $normalizedRelPath -eq '.'
+
+            if ($isDirectoryEntry)
             {
-                if (-not $ListOnly)
+                if (-not $ListOnly -and -not [string]::IsNullOrEmpty($normalizedRelPath) -and $normalizedRelPath -ne '.')
                 {
-                    $dirTarget = [System.IO.Path]::GetFullPath([System.IO.Path]::Combine($normalizedRoot, $entryName.Replace('/', [System.IO.Path]::DirectorySeparatorChar)))
+                    $dirTarget = [System.IO.Path]::GetFullPath([System.IO.Path]::Combine($normalizedRoot, $normalizedRelPath.Replace('/', [System.IO.Path]::DirectorySeparatorChar)))
                     if (-not (Test-Path -LiteralPath $dirTarget -PathType Container))
                     {
                         [void][System.IO.Directory]::CreateDirectory($dirTarget)
@@ -308,13 +316,12 @@ function Expand-ZipArchiveSafely
 
             if ($ListOnly)
             {
-                $normalizedRelPath = ConvertTo-ArchiveRelativePath -RelativePath $entryName
                 $discoveredEntries.Add([PSCustomObject]@{ RelativePath = $normalizedRelPath; SizeBytes = $entry.Length; IsReparse = $false })
 
                 if ($CollectIgnoreFiles)
                 {
                     $entryLeafName = [System.IO.Path]::GetFileName($normalizedRelPath)
-                    if ((-not $NoIgnoreFile -and [string]::Equals($entryLeafName, '.archivelensignore', [System.StringComparison]::OrdinalIgnoreCase)) -or
+                    if ((-not $NoRootIgnore -and [string]::Equals($entryLeafName, '.archivelensignore', [System.StringComparison]::OrdinalIgnoreCase)) -or
                             ($UseGitIgnore -and [string]::Equals($entryLeafName, '.gitignore', [System.StringComparison]::OrdinalIgnoreCase) -and $normalizedRelPath -notmatch '(^|/)\.git(/|$)'))
                     {
                         $ignoreCandidates.Add([PSCustomObject]@{
@@ -327,26 +334,27 @@ function Expand-ZipArchiveSafely
                 continue
             }
 
-            $targetFilePath = [System.IO.Path]::GetFullPath([System.IO.Path]::Combine($normalizedRoot, $entryName.Replace('/', [System.IO.Path]::DirectorySeparatorChar)))
+            $targetFilePath = [System.IO.Path]::GetFullPath([System.IO.Path]::Combine($normalizedRoot, $normalizedRelPath.Replace('/', [System.IO.Path]::DirectorySeparatorChar)))
             $targetParent = [System.IO.Path]::GetDirectoryName($targetFilePath)
             if (-not (Test-Path -LiteralPath $targetParent -PathType Container))
             {
                 [void][System.IO.Directory]::CreateDirectory($targetParent)
             }
 
-            # Extract stream with bounded copy check (guards against spoofed ZIP header lengths)
+            # Extract stream with cumulative bounded copy check (guards against spoofed ZIP header lengths across multiple entries)
             $inStream = $null
             $outStream = $null
+            [long]$writtenForEntry = 0L
             try
             {
                 $inStream = $entry.Open()
                 $outStream = [System.IO.File]::Open($targetFilePath, [System.IO.FileMode]::Create, [System.IO.FileAccess]::Write, [System.IO.FileShare]::None)
                 $buffer = New-Object byte[] 65536
-                [long]$writtenForEntry = 0
                 while (($read = $inStream.Read($buffer, 0, $buffer.Length)) -gt 0)
                 {
                     $writtenForEntry += $read
-                    if (($cumulativeBytes - $entry.Length + $writtenForEntry) -gt $MaxTotalBytes)
+                    $actualWrittenBytes += $read
+                    if ($actualWrittenBytes -gt $MaxTotalBytes -or ($cumulativeBytes - $entry.Length + $writtenForEntry) -gt $MaxTotalBytes)
                     {
                         $limitMB = [Math]::Round($MaxTotalBytes / 1MB, 2)
                         throw [System.InvalidOperationException]::new(
@@ -354,6 +362,11 @@ function Expand-ZipArchiveSafely
                         )
                     }
                     $outStream.Write($buffer, 0, $read)
+                }
+
+                if ($writtenForEntry -gt $entry.Length)
+                {
+                    $cumulativeBytes = ($cumulativeBytes - $entry.Length) + $writtenForEntry
                 }
             }
             catch [System.InvalidOperationException]
@@ -408,7 +421,7 @@ function Expand-ZipArchiveSafely
                                 ReadError    = $readRes.ReadError
                             })
                         }
-                        elseif (-not $NoIgnoreFile -and [string]::Equals($cand.LeafName, '.archivelensignore', [System.StringComparison]::OrdinalIgnoreCase))
+                        elseif (-not $NoRootIgnore -and [string]::Equals($cand.LeafName, '.archivelensignore', [System.StringComparison]::OrdinalIgnoreCase))
                         {
                             if ([string]::Equals($cand.RelativePath, '.archivelensignore', [System.StringComparison]::OrdinalIgnoreCase))
                             {

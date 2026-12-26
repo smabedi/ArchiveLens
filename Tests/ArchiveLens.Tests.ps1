@@ -213,7 +213,19 @@ Describe 'ArchiveLens Core Functionality' {
                 'Test-GitHubDownloadHostAllowed',
                 'New-GitHubDownloadException',
                 'Invoke-GitHubZipballHttpDownload',
-                'Get-GitHubRepositoryZipball'
+                'Get-GitHubRepositoryZipball',
+                'Get-RemoteRepoDefaultOutputPath',
+                'Get-DirectoryDefaultOutputPath',
+                'Get-DirectoryEntriesSafely',
+                'Test-GitLabRepositoryUrl',
+                'ConvertFrom-GitLabRepositoryUrl',
+                'Get-GitLabCliToken',
+                'Resolve-GitLabAccessToken',
+                'Test-GitLabDownloadHostAllowed',
+                'Test-GitLabLoginRedirectUri',
+                'New-GitLabDownloadException',
+                'Invoke-GitLabZipballHttpDownload',
+                'Get-GitLabRepositoryZipball'
             )
             foreach ($helperName in $privateHelpers)
             {
@@ -876,6 +888,233 @@ Describe 'ArchiveLens Core Functionality' {
                 $fakeArchive = Join-Path $script:WorkDir ("Sample" + $ext)
                 [System.IO.File]::WriteAllBytes($fakeArchive, [byte[]]@(0x00, 0x01, 0x02, 0x03))
                 { Convert-ArchiveToText -ArchivePath $fakeArchive -SevenZipPath $nonExistent7z -ErrorAction Stop } | Should -Throw '*7-Zip*'
+            }
+        }
+    }
+
+    Context 'Security and Edge-Case Hardening' {
+        It 'Enforces cumulative -MaxTotalSizeMB across multiple ZIP entries with spoofed zero-length Central Directory headers' {
+            $zipPath = Join-Path $script:WorkDir 'SpoofedMultiEntry.zip'
+            $outPath = Join-Path $script:WorkDir 'SpoofedMultiEntry.txt'
+            $chunkBytes = [System.Text.Encoding]::ASCII.GetBytes(('A' * 700000))
+
+            New-TestZipFromHashtables -ZipPath $zipPath -Entries @(
+                @{ Path = 'part1.txt'; Bytes = $chunkBytes },
+                @{ Path = 'part2.txt'; Bytes = $chunkBytes }
+            )
+
+            # Zero out the Central Directory Uncompressed Size (offset +24..+27) for every entry
+            $zipBytes = [System.IO.File]::ReadAllBytes($zipPath)
+            $eocdPos = -1
+            for ($i = $zipBytes.Length - 22; $i -ge 0; $i--)
+            {
+                if ($zipBytes[$i] -eq 0x50 -and $zipBytes[$i + 1] -eq 0x4B -and $zipBytes[$i + 2] -eq 0x05 -and $zipBytes[$i + 3] -eq 0x06)
+                {
+                    $eocdPos = $i
+                    break
+                }
+            }
+            $eocdPos | Should -BeGreaterOrEqual 0
+
+            $cdSize = [BitConverter]::ToInt32($zipBytes, $eocdPos + 12)
+            $cdOffset = [BitConverter]::ToInt32($zipBytes, $eocdPos + 16)
+            $pos = $cdOffset
+            $patchedEntries = 0
+
+            while (($pos + 46) -le ($cdOffset + $cdSize))
+            {
+                if ($zipBytes[$pos] -eq 0x50 -and $zipBytes[$pos + 1] -eq 0x4B -and $zipBytes[$pos + 2] -eq 0x01 -and $zipBytes[$pos + 3] -eq 0x02)
+                {
+                    $zipBytes[$pos + 24] = 0
+                    $zipBytes[$pos + 25] = 0
+                    $zipBytes[$pos + 26] = 0
+                    $zipBytes[$pos + 27] = 0
+                    $nameLen = [int][BitConverter]::ToUInt16($zipBytes, $pos + 28)
+                    $extraLen = [int][BitConverter]::ToUInt16($zipBytes, $pos + 30)
+                    $commentLen = [int][BitConverter]::ToUInt16($zipBytes, $pos + 32)
+                    $pos += 46 + $nameLen + $extraLen + $commentLen
+                    $patchedEntries++
+                }
+                else
+                {
+                    break
+                }
+            }
+
+            $patchedEntries | Should -Be 2
+            [System.IO.File]::WriteAllBytes($zipPath, $zipBytes)
+
+            # Combined decompressed payload (~1.4 MB) must never bypass 1 MB limit despite both headers claiming 0 bytes:
+            # - On Windows PowerShell 5.1 / unpatched .NET: Expand-ZipArchiveSafely aborts and throws on stream overflow
+            # - On .NET 10.0.16+ (CVE-2026-133285 fix): ZipArchiveEntry itself clamps reads to the declared 0-byte header
+            $spoofThrew = $false
+            $spoofResult = $null
+            try
+            {
+                $spoofResult = Convert-ArchiveToText -ArchivePath $zipPath -OutputPath $outPath -MaxTotalSizeMB 1 -PassThru -ErrorAction Stop
+            }
+            catch
+            {
+                $spoofThrew = $true
+                $_.Exception.Message | Should -BeLike '*Decompressed stream size exceeded the safety limit*'
+            }
+
+            if ($spoofThrew)
+            {
+                (Test-Path -LiteralPath $outPath) | Should -BeFalse
+            }
+            else
+            {
+                $spoofResult | Should -Not -BeNullOrEmpty
+                $spoofResult.TotalBytes | Should -Be 0
+            }
+
+            # Verify multi-entry cumulative cap also fails fast with valid headers across both runtimes
+            $normalMultiZip = Join-Path $script:WorkDir 'NormalMultiEntry.zip'
+            New-TestZipFromHashtables -ZipPath $normalMultiZip -Entries @(
+                @{ Path = 'part1.txt'; Bytes = $chunkBytes },
+                @{ Path = 'part2.txt'; Bytes = $chunkBytes }
+            )
+            { Convert-ArchiveToText -ArchivePath $normalMultiZip -MaxTotalSizeMB 1 -Stdout -ErrorAction Stop } | Should -Throw '*exceeds the configured safety limit*'
+        }
+
+        It 'Safely ignores literal dot entries in ZIP archives during full extraction and fast -ListOnly' {
+            $zipPath = Join-Path $script:WorkDir 'DotEntry.zip'
+            $utf8 = [System.Text.UTF8Encoding]::new($false)
+
+            New-TestZipFromHashtables -ZipPath $zipPath -Entries @(
+                @{ Path = '.'; Bytes = $null },
+                @{ Path = 'hello.txt'; Bytes = $utf8.GetBytes("dot entry safe`n") }
+            )
+
+            $fullJson = Convert-ArchiveToText -ArchivePath $zipPath -AsJson -Stdout | ConvertFrom-Json
+            $fullJson.summary.totalDiscovered | Should -Be 1
+            $fullJson.files[0].relativePath | Should -Be 'hello.txt'
+
+            $fastJson = Convert-ArchiveToText -ArchivePath $zipPath -ListOnly -AsJson | ConvertFrom-Json
+            $fastJson.summary.totalDiscovered | Should -Be 1
+            $fastJson.inventory[0].relativePath | Should -Be 'hello.txt'
+        }
+
+        It 'Does not misclassify unencrypted archive paths containing the word Encrypted as password errors' -Skip:$Skip7z {
+            InModuleScope 'ArchiveLens' {
+                Test-SevenZipEncryptionErrorText -OutputText 'ERROR: C:\Backups\Encrypted.7z : Can not open the file as archive' -PasswordWasSupplied $false | Should -BeFalse
+                Test-SevenZipEncryptionErrorText -OutputText 'ERROR: Wrong password : secret.txt' -PasswordWasSupplied $true | Should -BeTrue
+                Test-SevenZipEncryptionErrorText -OutputText 'ERROR: Can not open encrypted archive : secret.7z' -PasswordWasSupplied $false | Should -BeTrue
+                Test-SevenZipEncryptionErrorText -OutputText 'ERROR: Enter password (will not be echoed):' -PasswordWasSupplied $false | Should -BeTrue
+            }
+
+            $corruptNamedEncrypted = Join-Path $script:WorkDir 'Encrypted_Corrupt.7z'
+            [System.IO.File]::WriteAllBytes($corruptNamedEncrypted, [byte[]]@(0x37, 0x7A, 0xBC, 0xAF, 0x27, 0x1C, 0xFF, 0xFF, 0x00))
+
+            $caughtEx = $null
+            try
+            {
+                Convert-ArchiveToText -ArchivePath $corruptNamedEncrypted -NoInteractive -ErrorAction Stop
+            }
+            catch
+            {
+                $caughtEx = $_.Exception
+            }
+
+            $caughtEx | Should -Not -BeNullOrEmpty
+            $caughtEx.GetType().FullName | Should -Be 'System.IO.InvalidDataException'
+            $caughtEx.Message | Should -Match '7-Zip failed to inspect'
+            $caughtEx.Message | Should -Not -Match 'Incorrect password|requires a password'
+        }
+
+        It 'Normalizes Windows backslashes in -ExcludePattern and avoids BZip2 and TAR magic false positives on plain text' {
+            $zipPath = Join-Path $script:WorkDir 'BackslashAndMagic.zip'
+            $utf8 = [System.Text.UTF8Encoding]::new($false)
+
+            # Plain text > 512 bytes with 'ustar ' at offset 257 and zero NUL bytes
+            $tarProse = ('A' * 257) + 'ustar ' + ('B' * 260) + "`n"
+            $bz2Prose = "BZh9 is discussed in this plain text document.`n"
+
+            New-TestZipFromHashtables -ZipPath $zipPath -Entries @(
+                @{ Path = 'dist/bundle.js'; Bytes = $utf8.GetBytes("ignored via backslash pattern`n") },
+                @{ Path = 'src/app.js'; Bytes = $utf8.GetBytes("kept`n") },
+                @{ Path = 'docs/tar_notes.txt'; Bytes = $utf8.GetBytes($tarProse) },
+                @{ Path = 'docs/bzip_notes.txt'; Bytes = $utf8.GetBytes($bz2Prose) }
+            )
+
+            $parsed = Convert-ArchiveToText -ArchivePath $zipPath -ExcludePattern 'dist\*' -AsJson -Stdout | ConvertFrom-Json
+            $included = @($parsed.files | ForEach-Object { $_.relativePath })
+
+            $included | Should -Not -Contain 'dist/bundle.js'
+            $included | Should -Contain 'src/app.js'
+            $included | Should -Contain 'docs/tar_notes.txt'
+            $included | Should -Contain 'docs/bzip_notes.txt'
+        }
+
+        It 'Isolates token-estimate placeholder replacement from archive filenames and remote metadata strings' {
+            $zipPath = Join-Path $script:WorkDir 'PlaceholderCollision.zip'
+            $utf8 = [System.Text.UTF8Encoding]::new($false)
+            $trickyName = '__ARCHIVELENS_REPORT_TOKENS_PLACEHOLDER__.txt'
+
+            New-TestZipFromHashtables -ZipPath $zipPath -Entries @(
+                @{ Path = $trickyName; Bytes = $utf8.GetBytes("literal placeholder filename test`n") }
+            )
+
+            # 1. Text report preserves the literal filename in Sections B and D while substituting Section A
+            $textReport = Convert-ArchiveToText -ArchivePath $zipPath -EstimateTokens -Stdout
+            $textReport | Should -Match 'Estimated Tokens \(Report\)\s*:\s*~[1-9]\d* tokens'
+            $textReport | Should -Match ('\[Text\s*\] ' + [regex]::Escape($trickyName))
+            $textReport | Should -Match ('BEGIN FILE: ' + [regex]::Escape($trickyName))
+
+            # 2. JSON report replaces only the unquoted summary sentinel even when an earlier field contains '"estimatedTotalTokens": 0'
+            InModuleScope 'ArchiveLens' {
+                $inv = [System.Collections.Generic.List[hashtable]]::new()
+                $inv.Add(@{
+                    RelativePath    = 'a.txt'
+                    SizeBytes       = 5L
+                    Status          = 'Text'
+                    Encoding        = 'UTF-8'
+                    Reason          = 'Included'
+                    EstimatedTokens = 2
+                })
+                $files = [System.Collections.Generic.List[hashtable]]::new()
+                $files.Add(@{
+                    RelativePath    = 'a.txt'
+                    Encoding        = 'UTF-8'
+                    SizeBytes       = 5L
+                    EstimatedTokens = 2
+                    Content         = "hello"
+                })
+                $trickyRef = 'feat/"estimatedTotalTokens": 0'
+                $src = @{
+                    Provider      = 'github'
+                    Repository    = 'owner/repo'
+                    NormalizedUrl = "https://github.com/owner/repo/tree/$trickyRef"
+                    Ref           = $trickyRef
+                }
+                [long]$totalTokens = 0L
+                $rawJson = ConvertTo-ArchiveLensJsonReport `
+                    -Version '0.10.0' `
+                    -ArchivePath $src.NormalizedUrl `
+                    -ArchiveFormat 'ZIP' `
+                    -StartTimeUtc ([DateTime]::UtcNow) `
+                    -EndTimeUtc ([DateTime]::UtcNow) `
+                    -TotalDiscovered 1 `
+                    -IncludedCount 1 `
+                    -SkippedCount 0 `
+                    -ExcludedCount 0 `
+                    -FailedCount 0 `
+                    -TotalBytesScanned 5L `
+                    -OverallStatus 'COMPLETED SUCCESSFULLY' `
+                    -ExitCode 0 `
+                    -InventoryList $inv `
+                    -FilesList $files `
+                    -EstimateTokens `
+                    -TokenizerModel 'heuristic' `
+                    -EstimatedContentTokens 2L `
+                    -EstimatedTotalTokensRef ([ref]$totalTokens) `
+                    -RemoteSource $src
+
+                $parsed = $rawJson | ConvertFrom-Json
+                $parsed.source.ref | Should -BeExactly $trickyRef
+                $parsed.summary.estimatedTotalTokens | Should -BeGreaterThan 0
+                $parsed.summary.estimatedTotalTokens | Should -Be $totalTokens
             }
         }
     }
@@ -1729,7 +1968,7 @@ Describe 'ArchiveLens Core Functionality' {
         }
     }
 
-    Context 'Ignore Files (.archivelensignore, -UseGitIgnore, -IgnoreFile, -NoIgnoreFile)' {
+    Context 'Ignore Files (.archivelensignore, -UseGitIgnore, -IgnoreFiles, -NoRootIgnore)' {
         It 'Evaluates full .gitignore syntax in archive .archivelensignore and preserves self-inclusion' {
             $zipPath = Join-Path $script:WorkDir 'IgnoreSyntax.zip'
             $txtOut = Join-Path $script:WorkDir 'IgnoreSyntax.txt'
@@ -1880,7 +2119,7 @@ Describe 'ArchiveLens Core Functionality' {
             ($parsed.inventory | Where-Object { $_.relativePath -eq '!important.txt' }).reason | Should -Be "Excluded by .archivelensignore rule ('\!important.txt')"
         }
 
-        It 'Enforces strict three-layer precedence with .archivelensignore overriding .gitignore and ordered -IgnoreFile rules winning last' {
+        It 'Enforces strict three-layer precedence with .archivelensignore overriding .gitignore and ordered -IgnoreFiles rules winning last' {
             $hostDir = Join-Path $script:WorkDir 'PrecedenceHost'
             [void][System.IO.Directory]::CreateDirectory($hostDir)
             $zipPath = Join-Path $hostDir 'Layered.zip'
@@ -1917,18 +2156,18 @@ Describe 'ArchiveLens Core Functionality' {
                 @{ Path = 'explicit_drop.txt'; Bytes = $utf8.GetBytes("explicit drop`n") }
             )
 
-            # Without -UseGitIgnore or -IgnoreFile: archive .archivelensignore applies, but host-directory .archivelensignore is NOT implicitly loaded
+            # Without -UseGitIgnore or -IgnoreFiles: archive .archivelensignore applies, but host-directory .archivelensignore is NOT implicitly loaded
             $withoutGit = Convert-ArchiveToText -ArchivePath $zipPath -AsJson -Stdout | ConvertFrom-Json
             @($withoutGit.files | ForEach-Object { $_.relativePath }) | Should -Contain 'git_only.txt'
             @($withoutGit.files | ForEach-Object { $_.relativePath }) | Should -Contain 'sub/scoped.tmp'
             @($withoutGit.files | ForEach-Object { $_.relativePath }) | Should -Contain 'cwd_drop.txt'
             @($withoutGit.files | ForEach-Object { $_.relativePath }) | Should -Not -Contain 'old.bak'
 
-            # With -UseGitIgnore + ordered -IgnoreFile '.', $explicitIgnore: full 3-layer precedence
+            # With -UseGitIgnore + ordered -IgnoreFiles '.', $explicitIgnore: full 3-layer precedence
             Push-Location -LiteralPath $hostDir
             try
             {
-                $full = Convert-ArchiveToText -ArchivePath $zipPath -UseGitIgnore -IgnoreFile '.', $explicitIgnore -AsJson -Stdout | ConvertFrom-Json
+                $full = Convert-ArchiveToText -ArchivePath $zipPath -UseGitIgnore -IgnoreFiles '.', $explicitIgnore -AsJson -Stdout | ConvertFrom-Json
             }
             finally
             {
@@ -1954,20 +2193,20 @@ Describe 'ArchiveLens Core Functionality' {
             $reasons['sub/scoped.tmp'] | Should -Be "Excluded by .gitignore rule ('*.tmp'; sub/.gitignore)"
             $inc | Should -Contain 'other/outside.tmp'
 
-            # First -IgnoreFile ('.' -> CWD .archivelensignore) overrides archive layers
+            # First -IgnoreFiles ('.' -> CWD .archivelensignore) overrides archive layers
             $inc | Should -Contain 'cwd_keep.log'
             $inc | Should -Not -Contain 'cwd_drop.txt'
-            $reasons['cwd_drop.txt'] | Should -Be "Excluded by .archivelensignore rule ('cwd_drop.txt'; -IgnoreFile: .archivelensignore)"
+            $reasons['cwd_drop.txt'] | Should -Be "Excluded by .archivelensignore rule ('cwd_drop.txt'; -IgnoreFiles: .archivelensignore)"
             $inc | Should -Not -Contain 'drop.cache'
-            $reasons['drop.cache'] | Should -Be "Excluded by .archivelensignore rule ('*.cache'; -IgnoreFile: .archivelensignore)"
+            $reasons['drop.cache'] | Should -Be "Excluded by .archivelensignore rule ('*.cache'; -IgnoreFiles: .archivelensignore)"
 
-            # Second -IgnoreFile (custom.ignore) overrides first -IgnoreFile ('.')
+            # Second -IgnoreFiles (custom.ignore) overrides first -IgnoreFiles ('.')
             $inc | Should -Contain 'explicit_keep.cache'
             $inc | Should -Not -Contain 'explicit_drop.txt'
-            $reasons['explicit_drop.txt'] | Should -Be "Excluded by .archivelensignore rule ('explicit_drop.txt'; -IgnoreFile: custom.ignore)"
+            $reasons['explicit_drop.txt'] | Should -Be "Excluded by .archivelensignore rule ('explicit_drop.txt'; -IgnoreFiles: custom.ignore)"
         }
 
-        It 'Supports ordered multi-file -IgnoreFile resolution (bare name, relative, absolute, and dot shorthand) and rejects directory paths' {
+        It 'Supports ordered multi-file -IgnoreFiles resolution (bare name, relative, absolute, and dot shorthand) and rejects directory paths' {
             $cwdDir = Join-Path $script:WorkDir 'MultiIgnoreCwd'
             $subRulesDir = Join-Path $cwdDir 'rules'
             $otherDir = Join-Path $script:WorkDir 'ExternalRules'
@@ -2000,7 +2239,7 @@ Describe 'ArchiveLens Core Functionality' {
             Push-Location -LiteralPath $cwdDir
             try
             {
-                $parsed = Convert-ArchiveToText -ArchivePath $zipPath -IgnoreFile 'base.ignore', '.', 'rules\rel.ignore', $absIgnore -AsJson -Stdout | ConvertFrom-Json
+                $parsed = Convert-ArchiveToText -ArchivePath $zipPath -IgnoreFiles 'base.ignore', '.', 'rules\rel.ignore', $absIgnore -AsJson -Stdout | ConvertFrom-Json
                 $inc = @($parsed.files | ForEach-Object { $_.relativePath })
                 $reasons = @{}
                 foreach ($inv in $parsed.inventory) { $reasons[$inv.relativePath] = $inv.reason }
@@ -2013,19 +2252,19 @@ Describe 'ArchiveLens Core Functionality' {
                 $inc | Should -Not -Contain 'order.txt'
                 $inc | Should -Not -Contain 'final_drop.txt'
 
-                $reasons['drop.tmp'] | Should -Be "Excluded by .archivelensignore rule ('*.tmp'; -IgnoreFile: base.ignore)"
-                $reasons['order.txt'] | Should -Be "Excluded by .archivelensignore rule ('order.txt'; -IgnoreFile: rel.ignore)"
-                $reasons['final_drop.txt'] | Should -Be "Excluded by .archivelensignore rule ('final_drop.txt'; -IgnoreFile: final.ignore)"
+                $reasons['drop.tmp'] | Should -Be "Excluded by .archivelensignore rule ('*.tmp'; -IgnoreFiles: base.ignore)"
+                $reasons['order.txt'] | Should -Be "Excluded by .archivelensignore rule ('order.txt'; -IgnoreFiles: rel.ignore)"
+                $reasons['final_drop.txt'] | Should -Be "Excluded by .archivelensignore rule ('final_drop.txt'; -IgnoreFiles: final.ignore)"
 
                 # Reject arbitrary directory paths (only '.' is permitted as CWD .archivelensignore shorthand)
-                { Convert-ArchiveToText -ArchivePath $zipPath -IgnoreFile $subRulesDir -ErrorAction Stop } | Should -Throw '*points to a directory*'
+                { Convert-ArchiveToText -ArchivePath $zipPath -IgnoreFiles $subRulesDir -ErrorAction Stop } | Should -Throw '*points to a directory*'
             }
             finally
             {
                 Pop-Location
             }
 
-            # Passing '-IgnoreFile .' when CWD has no .archivelensignore must fail fast with FileNotFoundException
+            # Passing '-IgnoreFiles .' when CWD has no .archivelensignore must fail fast with FileNotFoundException
             $emptyCwd = Join-Path $script:WorkDir 'NoDotIgnoreCwd'
             [void][System.IO.Directory]::CreateDirectory($emptyCwd)
             Push-Location -LiteralPath $emptyCwd
@@ -2034,7 +2273,7 @@ Describe 'ArchiveLens Core Functionality' {
                 $caughtType = $null
                 try
                 {
-                    Convert-ArchiveToText -ArchivePath $zipPath -IgnoreFile '.' -ErrorAction SilentlyContinue
+                    Convert-ArchiveToText -ArchivePath $zipPath -IgnoreFiles '.' -ErrorAction SilentlyContinue
                 }
                 catch
                 {
@@ -2076,7 +2315,7 @@ Describe 'ArchiveLens Core Functionality' {
             }
         }
 
-        It 'Honors -NoIgnoreFile escape hatch, ignores ambient host-directory .archivelensignore unless opted in, and supports -CaseSensitiveIgnore' {
+        It 'Honors -NoRootIgnore escape hatch, ignores ambient host-directory .archivelensignore unless opted in, and supports -CaseSensitiveIgnore' {
             $hostDir = Join-Path $script:WorkDir 'EscapeAndCase'
             [void][System.IO.Directory]::CreateDirectory($hostDir)
             $zipPath = Join-Path $hostDir 'CaseAndNoIgnore.zip'
@@ -2109,11 +2348,11 @@ Describe 'ArchiveLens Core Functionality' {
             $csInc | Should -Contain 'app.log'
             $csInc | Should -Not -Contain 'TRACE.LOG'
 
-            # 3. -NoIgnoreFile disables archive .archivelensignore while still allowing explicit -IgnoreFile (including '.') and -UseGitIgnore
+            # 3. -NoRootIgnore disables archive .archivelensignore while still allowing explicit -IgnoreFiles (including '.') and -UseGitIgnore
             Push-Location -LiteralPath $hostDir
             try
             {
-                $noIgn = Convert-ArchiveToText -ArchivePath $zipPath -NoIgnoreFile -IgnoreFile '.', $explicitIgnore -UseGitIgnore -AsJson -Stdout | ConvertFrom-Json
+                $noIgn = Convert-ArchiveToText -ArchivePath $zipPath -NoRootIgnore -IgnoreFiles '.', $explicitIgnore -UseGitIgnore -AsJson -Stdout | ConvertFrom-Json
             }
             finally
             {
@@ -2163,12 +2402,12 @@ Describe 'ArchiveLens Core Functionality' {
             ($opsec.inventory | Where-Object { $_.relativePath -eq '.git/config' }).reason | Should -Match '\.git directory'
             ($opsec.inventory | Where-Object { $_.relativePath -eq 'cli_blocked.txt' }).reason | Should -Match 'Matched user exclusion pattern'
 
-            # Missing explicit -IgnoreFile throws FileNotFoundException
+            # Missing explicit -IgnoreFiles throws FileNotFoundException
             $missingIgnore = Join-Path $script:WorkDir 'does_not_exist.ignore'
             $caughtMissingType = $null
             try
             {
-                Convert-ArchiveToText -ArchivePath $zipPath -IgnoreFile $missingIgnore -ErrorAction SilentlyContinue
+                Convert-ArchiveToText -ArchivePath $zipPath -IgnoreFiles $missingIgnore -ErrorAction SilentlyContinue
             }
             catch
             {
@@ -2176,13 +2415,13 @@ Describe 'ArchiveLens Core Functionality' {
             }
             $caughtMissingType | Should -Be 'System.IO.FileNotFoundException'
 
-            # Binary explicit -IgnoreFile throws InvalidDataException
+            # Binary explicit -IgnoreFiles throws InvalidDataException
             $binaryIgnore = Join-Path $script:WorkDir 'binary.ignore'
             [System.IO.File]::WriteAllBytes($binaryIgnore, [byte[]]@(0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 0x00, 0x01))
             $caughtBinaryType = $null
             try
             {
-                Convert-ArchiveToText -ArchivePath $zipPath -IgnoreFile $binaryIgnore -ErrorAction SilentlyContinue
+                Convert-ArchiveToText -ArchivePath $zipPath -IgnoreFiles $binaryIgnore -ErrorAction SilentlyContinue
             }
             catch
             {
@@ -2253,7 +2492,7 @@ Describe 'ArchiveLens Core Functionality' {
             ($fastJson.inventory | Where-Object { $_.relativePath -eq 'src/index.ts' }).estimatedTokens | Should -BeGreaterThan 0
         }
 
-        It 'Warns on archive-embedded ignore files during 7-Zip fast -ListOnly while honoring explicit -IgnoreFile and evaluates them under -DeepScan' -Skip:$Skip7z {
+        It 'Warns on archive-embedded ignore files during 7-Zip fast -ListOnly while honoring explicit -IgnoreFiles and evaluates them under -DeepScan' -Skip:$Skip7z {
             $hostDir = Join-Path $script:WorkDir 'SevenZipIgnoreHost'
             $srcDir = Join-Path $script:WorkDir 'src_7z_ignore'
             [void][System.IO.Directory]::CreateDirectory($hostDir)
@@ -2273,15 +2512,15 @@ Describe 'ArchiveLens Core Functionality' {
             & $script:SevenZipExe a -t7z -bd -y -- $archivePath "$srcDir\*" | Out-Null
             $LASTEXITCODE | Should -Be 0
 
-            # Fast -ListOnly: emits warning for archive-embedded ignore file, still applies explicit -IgnoreFile
+            # Fast -ListOnly: emits warning for archive-embedded ignore file, still applies explicit -IgnoreFiles
             $warn7z = $null
-            $fast7z = Convert-ArchiveToText -ArchivePath $archivePath -IgnoreFile $explicitIgnorePath -ListOnly -AsJson -WarningVariable warn7z -WarningAction SilentlyContinue | ConvertFrom-Json
+            $fast7z = Convert-ArchiveToText -ArchivePath $archivePath -IgnoreFiles $explicitIgnorePath -ListOnly -AsJson -WarningVariable warn7z -WarningAction SilentlyContinue | ConvertFrom-Json
             ($warn7z -join ' ') | Should -Match '-DeepScan'
             ($fast7z.inventory | Where-Object { $_.relativePath -eq 'explicit_ignored.txt' }).status | Should -Be 'Excluded'
             ($fast7z.inventory | Where-Object { $_.relativePath -eq 'embedded_ignored.txt' }).status | Should -Be 'Text'
 
-            # -ListOnly -DeepScan: evaluates both archive-embedded and explicit -IgnoreFile cleanly
-            $deep7z = Convert-ArchiveToText -ArchivePath $archivePath -IgnoreFile $explicitIgnorePath -ListOnly -DeepScan -AsJson | ConvertFrom-Json
+            # -ListOnly -DeepScan: evaluates both archive-embedded and explicit -IgnoreFiles cleanly
+            $deep7z = Convert-ArchiveToText -ArchivePath $archivePath -IgnoreFiles $explicitIgnorePath -ListOnly -DeepScan -AsJson | ConvertFrom-Json
             ($deep7z.inventory | Where-Object { $_.relativePath -eq 'explicit_ignored.txt' }).status | Should -Be 'Excluded'
             ($deep7z.inventory | Where-Object { $_.relativePath -eq 'embedded_ignored.txt' }).status | Should -Be 'Excluded'
             ($deep7z.inventory | Where-Object { $_.relativePath -eq 'kept.txt' }).status | Should -Be 'Text'
@@ -2328,7 +2567,7 @@ Describe 'ArchiveLens Core Functionality' {
                     [string]$SourceDir,
 
                     [Parameter(Mandatory = $true)]
-                    [string]$Password,
+                    [string]$CipherKey,
 
                     [Parameter(Mandatory = $true)]
                     [ValidateSet('zip-ZipCrypto', 'zip-AES256', '7z', '7z-HeaderEncrypted')]
@@ -2344,7 +2583,7 @@ Describe 'ArchiveLens Core Functionality' {
                     '7z'                 { $argList.Add('-t7z') }
                     '7z-HeaderEncrypted' { $argList.Add('-t7z'); $argList.Add('-mhe=on') }
                 }
-                $argList.Add("-p$Password")
+                $argList.Add("-p$CipherKey")
                 $argList.Add('-bd')
                 $argList.Add('-y')
                 $argList.Add('--')
@@ -2399,7 +2638,7 @@ Describe 'ArchiveLens Core Functionality' {
                 @{ Path = 'docs/note.txt'; Bytes = $utf8.GetBytes("سلام از آرشیو رمزگذاری شده!`n") },
                 @{ Path = 'img/logo.png'; Bytes = [byte[]]@(0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A) }
             )
-            New-TestEncryptedArchive -ArchivePath $encZip -SourceDir $srcDir -Password $secretPw -Mode 'zip-ZipCrypto'
+            New-TestEncryptedArchive -ArchivePath $encZip -SourceDir $srcDir -CipherKey $secretPw -Mode 'zip-ZipCrypto'
 
             $securePw = ConvertTo-TestSecureString -Plain $secretPw
             try
@@ -2475,7 +2714,7 @@ Describe 'ArchiveLens Core Functionality' {
             New-TestSourceTree -RootDir $srcDir -Entries @(
                 @{ Path = 'app.py'; Bytes = $utf8.GetBytes("print('aes256 ok')`n") }
             )
-            New-TestEncryptedArchive -ArchivePath $encZip -SourceDir $srcDir -Password $complexPw -Mode 'zip-AES256'
+            New-TestEncryptedArchive -ArchivePath $encZip -SourceDir $srcDir -CipherKey $complexPw -Mode 'zip-AES256'
 
             $jsonOut = Convert-ArchiveToText -ArchivePath $encZip -Pass $complexPw -AsJson -Stdout -NoInteractive
             $LASTEXITCODE | Should -Be 0
@@ -2497,7 +2736,7 @@ Describe 'ArchiveLens Core Functionality' {
             New-TestSourceTree -RootDir $srcDir -Entries @(
                 @{ Path = 'src/main.c'; Bytes = $utf8.GetBytes("int main(void) { return 0; }`n") }
             )
-            New-TestEncryptedArchive -ArchivePath $enc7z -SourceDir $srcDir -Password $pw -Mode '7z'
+            New-TestEncryptedArchive -ArchivePath $enc7z -SourceDir $srcDir -CipherKey $pw -Mode '7z'
 
             # 1. Fast -ListOnly succeeds without password (headers are unencrypted)
             $resList = Convert-ArchiveToText -ArchivePath $enc7z -OutputPath $listTxt -ListOnly -SaveReport -NoInteractive -PassThru
@@ -2532,7 +2771,7 @@ Describe 'ArchiveLens Core Functionality' {
             New-TestSourceTree -RootDir $srcDir -Entries @(
                 @{ Path = 'secret/readme.md'; Bytes = $utf8.GetBytes("# Header Encrypted OK`n") }
             )
-            New-TestEncryptedArchive -ArchivePath $enc7z -SourceDir $srcDir -Password $pw -Mode '7z-HeaderEncrypted'
+            New-TestEncryptedArchive -ArchivePath $enc7z -SourceDir $srcDir -CipherKey $pw -Mode '7z-HeaderEncrypted'
 
             # Without password in -NoInteractive mode, even -ListOnly must fail fast with actionable guidance
             { Convert-ArchiveToText -ArchivePath $enc7z -ListOnly -NoInteractive -ErrorAction Stop } | Should -Throw '*ARCHIVELENS_PASSWORD*'
@@ -2562,7 +2801,7 @@ Describe 'ArchiveLens Core Functionality' {
             New-TestSourceTree -RootDir $srcDir -Entries @(
                 @{ Path = 'check.txt'; Bytes = $utf8.GetBytes("precedence verified`n") }
             )
-            New-TestEncryptedArchive -ArchivePath $enc7z -SourceDir $srcDir -Password $correctPw -Mode '7z-HeaderEncrypted'
+            New-TestEncryptedArchive -ArchivePath $enc7z -SourceDir $srcDir -CipherKey $correctPw -Mode '7z-HeaderEncrypted'
             & $script:SevenZipExe a -t7z -bd -y -- $plain7z "$srcDir\*" | Out-Null
 
             $origEnv = [Environment]::GetEnvironmentVariable('ARCHIVELENS_PASSWORD')
@@ -2613,7 +2852,7 @@ Describe 'ArchiveLens Core Functionality' {
             New-TestSourceTree -RootDir $srcDir -Entries @(
                 @{ Path = 'data.txt'; Bytes = $utf8.GetBytes("top secret`n") }
             )
-            New-TestEncryptedArchive -ArchivePath $encZip -SourceDir $srcDir -Password 'ActualRightPassword!' -Mode 'zip-AES256'
+            New-TestEncryptedArchive -ArchivePath $encZip -SourceDir $srcDir -CipherKey 'ActualRightPassword!' -Mode 'zip-AES256'
 
             $tempRoot = [System.IO.Path]::GetTempPath()
             $beforeTempDirs = @(Get-ChildItem -LiteralPath $tempRoot -Directory -Filter 'ArchiveLens_*' -ErrorAction SilentlyContinue | Select-Object -ExpandProperty FullName)
@@ -2648,7 +2887,7 @@ Describe 'ArchiveLens Core Functionality' {
             New-TestSourceTree -RootDir $srcDir -Entries @(
                 @{ Path = 'file.txt'; Bytes = $utf8.GetBytes("encrypted zip entry`n") }
             )
-            New-TestEncryptedArchive -ArchivePath $encZip -SourceDir $srcDir -Password 'Secret123' -Mode 'zip-AES256'
+            New-TestEncryptedArchive -ArchivePath $encZip -SourceDir $srcDir -CipherKey 'Secret123' -Mode 'zip-AES256'
 
             { Convert-ArchiveToText -ArchivePath $encZip -SevenZipPath $missing7z -NoInteractive -ErrorAction Stop } | Should -Throw '*7-Zip*'
         }
@@ -2664,7 +2903,7 @@ Describe 'ArchiveLens Core Functionality' {
             New-TestSourceTree -RootDir $srcDir -Entries @(
                 @{ Path = 'hello.txt'; Bytes = $utf8.GetBytes("decrypted on third try`n") }
             )
-            New-TestEncryptedArchive -ArchivePath $encZip -SourceDir $srcDir -Password $correctPw -Mode 'zip-AES256'
+            New-TestEncryptedArchive -ArchivePath $encZip -SourceDir $srcDir -CipherKey $correctPw -Mode 'zip-AES256'
 
             $origEnv = [Environment]::GetEnvironmentVariable('ARCHIVELENS_PASSWORD')
             Remove-Item Env:\ARCHIVELENS_PASSWORD -ErrorAction SilentlyContinue
@@ -2722,7 +2961,7 @@ Describe 'ArchiveLens Core Functionality' {
             New-TestSourceTree -RootDir $srcDir -Entries @(
                 @{ Path = 'main.ps1'; Bytes = $utf8.GetBytes("Write-Output 'cli encrypted ok'`n") }
             )
-            New-TestEncryptedArchive -ArchivePath $enc7z -SourceDir $srcDir -Password $pw -Mode '7z-HeaderEncrypted'
+            New-TestEncryptedArchive -ArchivePath $enc7z -SourceDir $srcDir -CipherKey $pw -Mode '7z-HeaderEncrypted'
 
             # Verify -WhatIf on encrypted archive does not write output or prompt
             Convert-ArchiveToText -ArchivePath $enc7z -OutputPath $whatIfOut -NoInteractive -WhatIf
@@ -3160,7 +3399,7 @@ Describe 'ArchiveLens Core Functionality' {
             $leaked.Count | Should -Be 0
         }
 
-        It 'Composes GitHub URLs cleanly with -ListOnly, -DeepScan, -Stdout, -EstimateTokens, -UseGitIgnore, ordered -IgnoreFile, and -WhatIf' {
+        It 'Composes GitHub URLs cleanly with -ListOnly, -DeepScan, -Stdout, -EstimateTokens, -UseGitIgnore, ordered -IgnoreFiles, and -WhatIf' {
             $fixtureZip = Join-Path $script:WorkDir 'interop_github.zip'
             $cwdDir = Join-Path $script:WorkDir 'InteropGitHubCwd'
             $whatIfOut = Join-Path $cwdDir 'owner-interop.txt'
@@ -3175,7 +3414,7 @@ Describe 'ArchiveLens Core Functionality' {
                 @{ Path = 'owner-interop-deadbeef/disguised.txt'; Bytes = [byte[]]@(0x48, 0x65, 0x6C, 0x6C, 0x6F, 0x00, 0x01, 0x02) },
                 @{ Path = 'owner-interop-deadbeef/repo_ignored.txt'; Bytes = $utf8.GetBytes("ignored in repo`n") },
                 @{ Path = 'owner-interop-deadbeef/trace.log'; Bytes = $utf8.GetBytes("ignored by gitignore`n") },
-                @{ Path = 'owner-interop-deadbeef/cwd_only.txt'; Bytes = $utf8.GetBytes("ignored only when -IgnoreFile . is passed`n") }
+                @{ Path = 'owner-interop-deadbeef/cwd_only.txt'; Bytes = $utf8.GetBytes("ignored only when -IgnoreFiles . is passed`n") }
             )
 
             $global:__ArchiveLensTestFixtureZip = $fixtureZip
@@ -3203,8 +3442,8 @@ Describe 'ArchiveLens Core Functionality' {
                 ($fastJson.inventory | Where-Object { $_.relativePath -eq 'trace.log' }).status | Should -Be 'Excluded'
                 ($fastJson.inventory | Where-Object { $_.relativePath -eq 'cwd_only.txt' }).status | Should -Be 'Text'
 
-                # 3. -ListOnly -DeepScan -AsJson -EstimateTokens -IgnoreFile '.' catches disguised binary and applies CWD .archivelensignore
-                $deepJson = Convert-ArchiveToText -ArchivePath 'https://github.com/owner/interop' -ListOnly -DeepScan -AsJson -EstimateTokens -UseGitIgnore -IgnoreFile '.' | ConvertFrom-Json
+                # 3. -ListOnly -DeepScan -AsJson -EstimateTokens -IgnoreFiles '.' catches disguised binary and applies CWD .archivelensignore
+                $deepJson = Convert-ArchiveToText -ArchivePath 'https://github.com/owner/interop' -ListOnly -DeepScan -AsJson -EstimateTokens -UseGitIgnore -IgnoreFiles '.' | ConvertFrom-Json
                 $deepJson.summary.tokenEstimationMethod | Should -Be 'content'
                 ($deepJson.inventory | Where-Object { $_.relativePath -eq 'disguised.txt' }).status | Should -Be 'Skipped'
                 ($deepJson.inventory | Where-Object { $_.relativePath -eq 'cwd_only.txt' }).status | Should -Be 'Excluded'
@@ -3214,6 +3453,601 @@ Describe 'ArchiveLens Core Functionality' {
             {
                 Pop-Location
             }
+        }
+    }
+
+    Context 'Local Folder and Directory Inspection' {
+        It 'Inspects a local folder via -Path alias with sibling default output, Input Directory header, JSON 1.2.0, and zero temporary extraction' {
+            $projectDir = Join-Path $script:WorkDir 'MyLocalProject'
+            $expectedTxt = Join-Path $script:WorkDir 'MyLocalProject.txt'
+            $expectedJson = Join-Path $script:WorkDir 'MyLocalProject.json'
+            $utf8 = [System.Text.UTF8Encoding]::new($false)
+
+            New-TestSourceTree -RootDir $projectDir -Entries @(
+                @{ Path = 'README.md'; Bytes = $utf8.GetBytes("# Local Folder Project`n") },
+                @{ Path = 'src/app.py'; Bytes = $utf8.GetBytes("print('سلام از پوشه محلی')`n") },
+                @{ Path = 'assets/icon.png'; Bytes = [byte[]]@(0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A) },
+                @{ Path = '.env'; Bytes = $utf8.GetBytes("API_SECRET=hidden`n") }
+            )
+
+            $tempRoot = [System.IO.Path]::GetTempPath()
+            $beforeTempDirs = @(Get-ChildItem -LiteralPath $tempRoot -Directory -Filter 'ArchiveLens_*' -ErrorAction SilentlyContinue | Select-Object -ExpandProperty FullName)
+
+            # 1. Text report using -Path alias
+            $resTxt = Convert-ArchiveToText -Path $projectDir -ExcludeSensitive -EstimateTokens -PassThru
+            $resTxt.ExitCode | Should -Be 0
+            $resTxt.ArchiveFormat | Should -Be 'DIRECTORY'
+            $resTxt.ArchivePath | Should -Be $projectDir
+            $resTxt.SourceProvider | Should -BeNullOrEmpty
+            $resTxt.IsEncrypted | Should -BeFalse
+            $resTxt.WasDecrypted | Should -BeFalse
+            $resTxt.OutputPath | Should -Be $expectedTxt
+            $resTxt.DiscoveredCount | Should -Be 4
+            $resTxt.IncludedCount | Should -Be 2
+            $resTxt.SkippedCount | Should -Be 1
+            $resTxt.ExcludedCount | Should -Be 1
+            (Test-Path -LiteralPath $expectedTxt) | Should -BeTrue
+
+            $txtBody = [System.IO.File]::ReadAllText($expectedTxt, $utf8)
+            $txtBody | Should -Match ('Input Directory\s*:\s*' + [regex]::Escape($projectDir))
+            $txtBody | Should -Not -Match '(?m)^Input Archive\s*:'
+            $txtBody | Should -Match 'Archive Format\s*:\s*DIRECTORY'
+            $txtBody | Should -Match "سلام از پوشه محلی"
+            $txtBody | Should -Not -Match 'API_SECRET=hidden'
+
+            # 2. JSON report defaults to sibling <FolderName>.json with schemaVersion 1.2.0
+            $resJson = Convert-ArchiveToText -Path $projectDir -AsJson -ExcludeSensitive -PassThru
+            $resJson.ExitCode | Should -Be 0
+            $resJson.OutputFormat | Should -Be 'JSON'
+            $resJson.OutputPath | Should -Be $expectedJson
+            (Test-Path -LiteralPath $expectedJson) | Should -BeTrue
+
+            $rawJson = [System.IO.File]::ReadAllText($expectedJson, $utf8)
+            $rawJson | Should -Match '"startTimeUtc"\s*:\s*"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z"'
+            $rawJson | Should -Match '"endTimeUtc"\s*:\s*"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z"'
+
+            $parsed = $rawJson | ConvertFrom-Json
+            $parsed.schemaVersion | Should -Be '1.2.0'
+            $parsed.archiveFormat | Should -Be 'DIRECTORY'
+            ($null -eq $parsed.PSObject.Properties['source']) | Should -BeTrue
+            @($parsed.files | ForEach-Object { $_.relativePath }) | Should -Contain 'src/app.py'
+
+            # Verify zero temporary ArchiveLens_* extraction directories were created
+            $afterTempDirs = @(Get-ChildItem -LiteralPath $tempRoot -Directory -Filter 'ArchiveLens_*' -ErrorAction SilentlyContinue | Select-Object -ExpandProperty FullName)
+            $leakedDirs = @($afterTempDirs | Where-Object { $beforeTempDirs -notcontains $_ })
+            $leakedDirs.Count | Should -Be 0
+        }
+
+        It 'Prunes .git directories by default during local folder scans without tripping -MaxEntryCount and includes them with -IncludeGit' {
+            $repoDir = Join-Path $script:WorkDir 'LocalGitRepo'
+            $utf8 = [System.Text.UTF8Encoding]::new($false)
+
+            New-TestSourceTree -RootDir $repoDir -Entries @(
+                @{ Path = '.git/config'; Bytes = $utf8.GetBytes("[core]`n") },
+                @{ Path = '.git/objects/01/blob1.txt'; Bytes = $utf8.GetBytes("obj1`n") },
+                @{ Path = '.git/objects/02/blob2.txt'; Bytes = $utf8.GetBytes("obj2`n") },
+                @{ Path = '.git/objects/03/blob3.txt'; Bytes = $utf8.GetBytes("obj3`n") },
+                @{ Path = 'main.ps1'; Bytes = $utf8.GetBytes("Write-Output 'ok'`n") }
+            )
+
+            # Default run prunes .git/ before entry counting, so -MaxEntryCount 2 succeeds cleanly
+            $pruned = Convert-ArchiveToText -Path $repoDir -MaxEntryCount 2 -AsJson -Stdout | ConvertFrom-Json
+            $pruned.summary.totalDiscovered | Should -Be 1
+            $pruned.summary.included | Should -Be 1
+            $pruned.files[0].relativePath | Should -Be 'main.ps1'
+
+            # -IncludeGit includes .git files normally
+            $withGit = Convert-ArchiveToText -Path $repoDir -IncludeGit -AsJson -Stdout | ConvertFrom-Json
+            $withGit.summary.totalDiscovered | Should -Be 5
+            @($withGit.files | ForEach-Object { $_.relativePath }) | Should -Contain '.git/config'
+        }
+
+        It 'Prevents self-ingestion when -OutputPath points inside the scanned folder across repeated runs' {
+            $scanDir = Join-Path $script:WorkDir 'SelfIngestFolder'
+            $insideReport = Join-Path $scanDir 'report.txt'
+            $utf8 = [System.Text.UTF8Encoding]::new($false)
+
+            New-TestSourceTree -RootDir $scanDir -Entries @(
+                @{ Path = 'code.txt'; Bytes = $utf8.GetBytes("source code line`n") }
+            )
+
+            $run1 = Convert-ArchiveToText -Path $scanDir -OutputPath $insideReport -PassThru
+            $run1.ExitCode | Should -Be 0
+            $run1.DiscoveredCount | Should -Be 1
+            $run1.IncludedCount | Should -Be 1
+
+            # Second run with -Force overwrites insideReport without ever ingesting it or staging temp files
+            $run2 = Convert-ArchiveToText -Path $scanDir -OutputPath $insideReport -Force -PassThru
+            $run2.ExitCode | Should -Be 0
+            $run2.DiscoveredCount | Should -Be 1
+            $run2.IncludedCount | Should -Be 1
+
+            $body = [System.IO.File]::ReadAllText($insideReport, $utf8)
+            $body | Should -Not -Match 'BEGIN FILE: report\.txt'
+            $body | Should -Not -Match 'ArchiveLens-staging-'
+        }
+
+        It 'Evaluates folder .archivelensignore and -UseGitIgnore accurately without treating a lone subdirectory as a zipball wrapper' {
+            $singleSubDir = Join-Path $script:WorkDir 'SingleSubdirFolder'
+            $rootIgnoreDir = Join-Path $script:WorkDir 'RootIgnoreFolder'
+            $utf8 = [System.Text.UTF8Encoding]::new($false)
+
+            # 1. Folder whose only child directory is src/ containing src/.archivelensignore
+            New-TestSourceTree -RootDir $singleSubDir -Entries @(
+                @{ Path = '.gitignore'; Bytes = $utf8.GetBytes("*.log`n") },
+                @{ Path = 'src/.archivelensignore'; Bytes = $utf8.GetBytes("*.tmp`n") },
+                @{ Path = 'src/keep.tmp'; Bytes = $utf8.GetBytes("not excluded by nested archivelensignore`n") },
+                @{ Path = 'src/drop.log'; Bytes = $utf8.GetBytes("excluded by root gitignore`n") }
+            )
+
+            $resNested = Convert-ArchiveToText -Path $singleSubDir -UseGitIgnore -AsJson -Stdout | ConvertFrom-Json
+            $incNested = @($resNested.files | ForEach-Object { $_.relativePath })
+            $incNested | Should -Contain 'src/keep.tmp'
+            $incNested | Should -Not -Contain 'src/drop.log'
+
+            # 2. Folder with root .archivelensignore applies in both full mode and fast -ListOnly mode
+            New-TestSourceTree -RootDir $rootIgnoreDir -Entries @(
+                @{ Path = '.archivelensignore'; Bytes = $utf8.GetBytes("*.bak`n") },
+                @{ Path = 'drop.bak'; Bytes = $utf8.GetBytes("backup`n") },
+                @{ Path = 'keep.txt'; Bytes = $utf8.GetBytes("kept`n") }
+            )
+
+            $fullFolder = Convert-ArchiveToText -Path $rootIgnoreDir -AsJson -Stdout | ConvertFrom-Json
+            $fastFolder = Convert-ArchiveToText -Path $rootIgnoreDir -ListOnly -AsJson | ConvertFrom-Json
+
+            ($fullFolder.inventory | Where-Object { $_.relativePath -eq 'drop.bak' }).status | Should -Be 'Excluded'
+            ($fastFolder.inventory | Where-Object { $_.relativePath -eq 'drop.bak' }).status | Should -Be 'Excluded'
+            ($fastFolder.inventory | Where-Object { $_.relativePath -eq 'keep.txt' }).status | Should -Be 'Text'
+        }
+
+        It 'Composes local folders with -ListOnly, -DeepScan, -EstimateTokens, -WhatIf, safety limits, and directory junction protection' {
+            $scanDir = Join-Path $script:WorkDir 'FolderInterop'
+            $outsideSecretDir = Join-Path $script:WorkDir 'OutsideSecret'
+            $whatIfOut = Join-Path $script:WorkDir 'FolderInterop.txt'
+            $utf8 = [System.Text.UTF8Encoding]::new($false)
+
+            New-TestSourceTree -RootDir $scanDir -Entries @(
+                @{ Path = 'readme.md'; Bytes = $utf8.GetBytes("# Directory Interop`n") },
+                @{ Path = 'disguised.txt'; Bytes = [byte[]]@(0x48, 0x65, 0x6C, 0x6C, 0x6F, 0x00, 0x01, 0x02) }
+            )
+            New-TestSourceTree -RootDir $outsideSecretDir -Entries @(
+                @{ Path = 'secret.txt'; Bytes = $utf8.GetBytes("OUTSIDE_JUNCTION_SECRET`n") }
+            )
+
+            # 1. -WhatIf writes nothing
+            Convert-ArchiveToText -Path $scanDir -OutputPath $whatIfOut -WhatIf
+            (Test-Path -LiteralPath $whatIfOut) | Should -BeFalse
+
+            # 2. Fast -ListOnly -AsJson -EstimateTokens vs -ListOnly -DeepScan
+            $fast = Convert-ArchiveToText -Path $scanDir -ListOnly -AsJson -EstimateTokens | ConvertFrom-Json
+            $fast.summary.tokenEstimationMethod | Should -Be 'size-based'
+            ($null -eq $fast.PSObject.Properties['files']) | Should -BeTrue
+            $fast.summary.included | Should -Be 2
+
+            $deep = Convert-ArchiveToText -Path $scanDir -ListOnly -DeepScan -AsJson -EstimateTokens | ConvertFrom-Json
+            $deep.summary.tokenEstimationMethod | Should -Be 'content'
+            ($deep.inventory | Where-Object { $_.relativePath -eq 'disguised.txt' }).status | Should -Be 'Skipped'
+            $deep.summary.included | Should -Be 1
+
+            # 3. Safety limits (-MaxEntryCount and -MaxTotalSizeMB)
+            { Convert-ArchiveToText -Path $scanDir -MaxEntryCount 1 -Stdout -ErrorAction Stop } | Should -Throw '*Directory entry count exceeds*'
+
+            $bigDir = Join-Path $script:WorkDir 'TooBigFolder'
+            New-TestSourceTree -RootDir $bigDir -Entries @(
+                @{ Path = 'large.bin'; Bytes = New-Object byte[] 2MB }
+            )
+            { Convert-ArchiveToText -Path $bigDir -MaxTotalSizeMB 1 -Stdout -ErrorAction Stop } | Should -Throw '*Directory cumulative file size exceeds*'
+
+            # 4. Directory junction pointing outside scan root is never traversed
+            $junctionPath = Join-Path $scanDir 'linked_outside'
+            $null = & cmd.exe /d /c "mklink /J `"$junctionPath`" `"$outsideSecretDir`"" 2>&1
+            if ($LASTEXITCODE -eq 0 -and (Test-Path -LiteralPath $junctionPath -PathType Container))
+            {
+                try
+                {
+                    $junctionJsonRaw = Convert-ArchiveToText -Path $scanDir -AsJson -Stdout
+                    $junctionJsonRaw | Should -Not -Match 'OUTSIDE_JUNCTION_SECRET'
+                    $junctionParsed = $junctionJsonRaw | ConvertFrom-Json
+                    $junctionEntry = $junctionParsed.inventory | Where-Object { $_.relativePath -eq 'linked_outside' }
+                    $junctionEntry | Should -Not -BeNullOrEmpty
+                    $junctionEntry.status | Should -Be 'Skipped'
+                    $junctionEntry.reason | Should -Match 'reparse point'
+                }
+                finally
+                {
+                    # Remove junction entry itself without touching target directory
+                    if (Test-Path -LiteralPath $junctionPath)
+                    {
+                        [System.IO.Directory]::Delete($junctionPath)
+                    }
+                }
+            }
+        }
+    }
+
+    Context 'GitLab and Hamgit Repository URL Support' {
+        BeforeEach {
+            $script:OrigGitHubToken = [Environment]::GetEnvironmentVariable('GITHUB_TOKEN')
+            $script:OrigGhToken = [Environment]::GetEnvironmentVariable('GH_TOKEN')
+            $script:OrigGitLabToken = [Environment]::GetEnvironmentVariable('GITLAB_TOKEN')
+            $script:OrigGlToken = [Environment]::GetEnvironmentVariable('GL_TOKEN')
+            $script:OrigHamgitToken = [Environment]::GetEnvironmentVariable('HAMGIT_TOKEN')
+            Remove-Item Env:\GITHUB_TOKEN -ErrorAction SilentlyContinue
+            Remove-Item Env:\GH_TOKEN -ErrorAction SilentlyContinue
+            Remove-Item Env:\GITLAB_TOKEN -ErrorAction SilentlyContinue
+            Remove-Item Env:\GL_TOKEN -ErrorAction SilentlyContinue
+            Remove-Item Env:\HAMGIT_TOKEN -ErrorAction SilentlyContinue
+        }
+
+        AfterEach {
+            if ($null -eq $script:OrigGitHubToken) { Remove-Item Env:\GITHUB_TOKEN -ErrorAction SilentlyContinue } else { $env:GITHUB_TOKEN = $script:OrigGitHubToken }
+            if ($null -eq $script:OrigGhToken) { Remove-Item Env:\GH_TOKEN -ErrorAction SilentlyContinue } else { $env:GH_TOKEN = $script:OrigGhToken }
+            if ($null -eq $script:OrigGitLabToken) { Remove-Item Env:\GITLAB_TOKEN -ErrorAction SilentlyContinue } else { $env:GITLAB_TOKEN = $script:OrigGitLabToken }
+            if ($null -eq $script:OrigGlToken) { Remove-Item Env:\GL_TOKEN -ErrorAction SilentlyContinue } else { $env:GL_TOKEN = $script:OrigGlToken }
+            if ($null -eq $script:OrigHamgitToken) { Remove-Item Env:\HAMGIT_TOKEN -ErrorAction SilentlyContinue } else { $env:HAMGIT_TOKEN = $script:OrigHamgitToken }
+
+            foreach ($varName in @(
+                '__ArchiveLensTestFixtureZip',
+                '__ArchiveLensTestGitLabCalls',
+                '__ArchiveLensTestGlabHostsQueried',
+                '__ArchiveLensTestGlabTokenValue',
+                '__ArchiveLensTestPromptTokenValue',
+                '__ArchiveLensTestFailStatuses'
+            ))
+            {
+                Remove-Variable -Name $varName -Scope Global -ErrorAction SilentlyContinue
+            }
+        }
+
+        It 'Validates and normalizes GitLab and Hamgit URLs including subgroups and refs while blocking SSRF, non-HTTPS, and credentials' {
+            InModuleScope 'ArchiveLens' {
+                # 1. GitLab root, nested subgroups, .git suffix, and /-/tree/ ref with slashes
+                $g1 = ConvertFrom-GitLabRepositoryUrl -RepositoryUrl 'https://gitlab.com/acme/backend.git'
+                $g1.Provider | Should -Be 'gitlab'
+                $g1.ProviderDisplayName | Should -Be 'GitLab'
+                $g1.ApiHost | Should -Be 'gitlab.com'
+                $g1.Repository | Should -Be 'acme/backend'
+                $g1.DefaultFileStem | Should -Be 'acme-backend'
+                $g1.Ref | Should -BeNullOrEmpty
+                $g1.NormalizedUrl | Should -Be 'https://gitlab.com/acme/backend'
+                $g1.ApiZipballUrl | Should -Be 'https://gitlab.com/api/v4/projects/acme%2Fbackend/repository/archive.zip'
+
+                $g2 = ConvertFrom-GitLabRepositoryUrl -RepositoryUrl 'https://gitlab.com/org/platform/sub/service/-/tree/feat/oauth-flow'
+                $g2.Provider | Should -Be 'gitlab'
+                $g2.Repository | Should -Be 'org/platform/sub/service'
+                $g2.DefaultFileStem | Should -Be 'org-platform-sub-service'
+                $g2.Ref | Should -Be 'feat/oauth-flow'
+                $g2.NormalizedUrl | Should -Be 'https://gitlab.com/org/platform/sub/service/-/tree/feat/oauth-flow'
+                $g2.ApiZipballUrl | Should -Be 'https://gitlab.com/api/v4/projects/org%2Fplatform%2Fsub%2Fservice/repository/archive.zip?sha=feat%2Foauth-flow'
+
+                # 2. Hamgit (hamgit.ir) URLs, scheme-less shorthand, subgroups, and legacy /tree/ route
+                $h1 = ConvertFrom-GitLabRepositoryUrl -RepositoryUrl 'hamgit.ir/sharif-cs/course/hw-repo.git'
+                $h1.Provider | Should -Be 'hamgit'
+                $h1.ProviderDisplayName | Should -Be 'Hamgit'
+                $h1.ApiHost | Should -Be 'hamgit.ir'
+                $h1.Repository | Should -Be 'sharif-cs/course/hw-repo'
+                $h1.DefaultFileStem | Should -Be 'sharif-cs-course-hw-repo'
+                $h1.NormalizedUrl | Should -Be 'https://hamgit.ir/sharif-cs/course/hw-repo'
+                $h1.ApiZipballUrl | Should -Be 'https://hamgit.ir/api/v4/projects/sharif-cs%2Fcourse%2Fhw-repo/repository/archive.zip'
+
+                $h2 = ConvertFrom-GitLabRepositoryUrl -RepositoryUrl 'https://www.hamgit.ir/team/app/-/tree/v2.0.0#readme'
+                $h2.Provider | Should -Be 'hamgit'
+                $h2.Repository | Should -Be 'team/app'
+                $h2.Ref | Should -Be 'v2.0.0'
+                $h2.NormalizedUrl | Should -Be 'https://hamgit.ir/team/app/-/tree/v2.0.0'
+
+                $h3 = ConvertFrom-GitLabRepositoryUrl -RepositoryUrl 'https://hamgit.ir/owner/repo/tree/dev'
+                $h3.Ref | Should -Be 'dev'
+                $h3.NormalizedUrl | Should -Be 'https://hamgit.ir/owner/repo/-/tree/dev'
+
+                # 3. Detector checks
+                Test-GitLabRepositoryUrl -InputPath 'https://gitlab.com/a/b' | Should -BeTrue
+                Test-GitLabRepositoryUrl -InputPath 'gitlab.com/a/b' | Should -BeTrue
+                Test-GitLabRepositoryUrl -InputPath 'https://hamgit.ir/a/b' | Should -BeTrue
+                Test-GitLabRepositoryUrl -InputPath 'hamgit.ir/a/b' | Should -BeTrue
+                Test-GitLabRepositoryUrl -InputPath 'https://github.com/a/b' | Should -BeFalse
+                Test-GitLabRepositoryUrl -InputPath 'C:\Projects\Repo' | Should -BeFalse
+
+                # 4. SSRF, scheme, credential, port, query, subpath, and traversal rejections
+                { ConvertFrom-GitLabRepositoryUrl -RepositoryUrl 'http://gitlab.com/a/b' } | Should -Throw '*Only HTTPS*'
+                { ConvertFrom-GitLabRepositoryUrl -RepositoryUrl 'http://hamgit.ir/a/b' } | Should -Throw '*Only HTTPS*'
+                { ConvertFrom-GitLabRepositoryUrl -RepositoryUrl 'https://evil.example/a/b' } | Should -Throw '*restricted strictly*'
+                { ConvertFrom-GitLabRepositoryUrl -RepositoryUrl 'https://user:secret@gitlab.com/a/b' } | Should -Throw '*Embedded credentials*'
+                { ConvertFrom-GitLabRepositoryUrl -RepositoryUrl 'user:secret@hamgit.ir/a/b' } | Should -Throw '*Embedded credentials*'
+                { ConvertFrom-GitLabRepositoryUrl -RepositoryUrl 'https://hamgit.ir:8443/a/b' } | Should -Throw '*Non-standard port*'
+                { ConvertFrom-GitLabRepositoryUrl -RepositoryUrl 'https://gitlab.com/a/b?ref=main' } | Should -Throw '*query parameters*'
+                { ConvertFrom-GitLabRepositoryUrl -RepositoryUrl 'https://gitlab.com/a/b/-/blob/main/README.md' } | Should -Throw '*Unsupported GitLab URL path*'
+                { ConvertFrom-GitLabRepositoryUrl -RepositoryUrl 'https://hamgit.ir/a/b/-/tree/feat/../secret' } | Should -Throw '*Invalid Git ref segment*'
+
+                # 5. Redirect host allowlist isolates gitlab.com and hamgit.ir from each other and untrusted hosts
+                Test-GitLabDownloadHostAllowed -Uri ([System.Uri]::new('https://gitlab.com/api/v4/projects/a%2Fb/repository/archive.zip')) -ExpectedApiHost 'gitlab.com' | Should -BeTrue
+                Test-GitLabDownloadHostAllowed -Uri ([System.Uri]::new('https://cdn.gitlab.com/archive.zip')) -ExpectedApiHost 'gitlab.com' | Should -BeTrue
+                Test-GitLabDownloadHostAllowed -Uri ([System.Uri]::new('https://hamgit.ir/archive.zip')) -ExpectedApiHost 'gitlab.com' | Should -BeFalse
+                Test-GitLabDownloadHostAllowed -Uri ([System.Uri]::new('https://hamgit.ir/api/v4/projects/a%2Fb/repository/archive.zip')) -ExpectedApiHost 'hamgit.ir' | Should -BeTrue
+                Test-GitLabDownloadHostAllowed -Uri ([System.Uri]::new('https://gitlab.com/archive.zip')) -ExpectedApiHost 'hamgit.ir' | Should -BeFalse
+                Test-GitLabDownloadHostAllowed -Uri ([System.Uri]::new('http://hamgit.ir/archive.zip')) -ExpectedApiHost 'hamgit.ir' | Should -BeFalse
+                Test-GitLabDownloadHostAllowed -Uri ([System.Uri]::new('https://attacker.example/archive.zip')) -ExpectedApiHost 'hamgit.ir' | Should -BeFalse
+
+                # 6. Login-page redirect detection
+                Test-GitLabLoginRedirectUri -Uri ([System.Uri]::new('https://hamgit.ir/users/sign_in')) | Should -BeTrue
+                Test-GitLabLoginRedirectUri -Uri ([System.Uri]::new('https://gitlab.com/oauth/authorize?client_id=1')) | Should -BeTrue
+                Test-GitLabLoginRedirectUri -Uri ([System.Uri]::new('https://hamgit.ir/api/v4/projects/a%2Fb/repository/archive.zip')) | Should -BeFalse
+            }
+
+            # Local directory literally named github.com/owner/repo must not be misrouted as a remote URL
+            $shadowBase = Join-Path $script:WorkDir 'ShadowCheck'
+            $shadowRepo = Join-Path $shadowBase 'github.com\owner\repo'
+            [void][System.IO.Directory]::CreateDirectory($shadowRepo)
+            Push-Location -LiteralPath $shadowBase
+            try
+            {
+                InModuleScope 'ArchiveLens' {
+                    Test-GitHubRepositoryUrl -InputPath 'github.com/owner/repo' | Should -BeFalse
+                }
+            }
+            finally
+            {
+                Pop-Location
+            }
+        }
+
+        It 'Downloads mocked GitLab and Hamgit zipballs with distinct source.provider values, subgroup CWD naming, wrapper stripping, and guaranteed cleanup' {
+            $fixtureZip = Join-Path $script:WorkDir 'fixture_gitlab_zipball.zip'
+            $cwdDir = Join-Path $script:WorkDir 'GitLabHamgitCwd'
+            [void][System.IO.Directory]::CreateDirectory($cwdDir)
+            $utf8 = [System.Text.UTF8Encoding]::new($false)
+
+            New-TestZipFromHashtables -ZipPath $fixtureZip -Entries @(
+                @{ Path = 'service-main-9f8e7d6c/.archivelensignore'; Bytes = $utf8.GetBytes("*.bak`n") },
+                @{ Path = 'service-main-9f8e7d6c/.gitignore'; Bytes = $utf8.GetBytes("/build/`n") },
+                @{ Path = 'service-main-9f8e7d6c/README.md'; Bytes = $utf8.GetBytes("# GitLab / Hamgit Repo`n") },
+                @{ Path = 'service-main-9f8e7d6c/src/main.py'; Bytes = $utf8.GetBytes("print('ok')`n") },
+                @{ Path = 'service-main-9f8e7d6c/build/out.bin'; Bytes = $utf8.GetBytes("ignored build`n") },
+                @{ Path = 'service-main-9f8e7d6c/temp.bak'; Bytes = $utf8.GetBytes("ignored bak`n") }
+            )
+
+            $global:__ArchiveLensTestFixtureZip = $fixtureZip
+            Mock -ModuleName 'ArchiveLens' Get-GitLabCliToken { return $null }
+            Mock -ModuleName 'ArchiveLens' Invoke-GitLabZipballHttpDownload {
+                Copy-Item -LiteralPath $global:__ArchiveLensTestFixtureZip -Destination $DestinationPath -Force
+                return @{
+                    FilePath        = $DestinationPath
+                    BytesDownloaded = (Get-Item -LiteralPath $DestinationPath).Length
+                }
+            }
+
+            $tempRoot = [System.IO.Path]::GetTempPath()
+            $beforeZips = @(Get-ChildItem -LiteralPath $tempRoot -File -Filter 'ArchiveLens_*.zip' -ErrorAction SilentlyContinue | Select-Object -ExpandProperty FullName)
+
+            Push-Location -LiteralPath $cwdDir
+            try
+            {
+                # 1. GitLab subgroup text report in CWD (acme-platform-service.txt)
+                $resGl = Convert-ArchiveToText -ArchivePath 'https://gitlab.com/acme/platform/service/-/tree/feat/v2' -UseGitIgnore -PassThru
+                $expectedGlTxt = Join-Path $cwdDir 'acme-platform-service.txt'
+
+                $resGl.ExitCode | Should -Be 0
+                $resGl.SourceProvider | Should -Be 'gitlab'
+                $resGl.SourceRepository | Should -Be 'acme/platform/service'
+                $resGl.SourceUrl | Should -Be 'https://gitlab.com/acme/platform/service/-/tree/feat/v2'
+                $resGl.SourceRef | Should -Be 'feat/v2'
+                $resGl.OutputPath | Should -Be $expectedGlTxt
+                $resGl.IncludedCount | Should -Be 4
+                $resGl.ExcludedCount | Should -Be 2
+                (Test-Path -LiteralPath $expectedGlTxt) | Should -BeTrue
+
+                $glTxt = [System.IO.File]::ReadAllText($expectedGlTxt, $utf8)
+                $glTxt | Should -Match 'Source Provider\s*:\s*GitLab'
+                $glTxt | Should -Match 'Source Repository\s*:\s*acme/platform/service'
+                $glTxt | Should -Match 'Git Ref\s*:\s*feat/v2'
+                $glTxt | Should -Not -Match '(?m)^Input Archive\s*:'
+                $glTxt | Should -Match 'BEGIN FILE: src/main\.py'
+                $glTxt | Should -Not -Match 'service-main-9f8e7d6c/'
+
+                # 2. Hamgit JSON report in CWD (uni-cs-service.json) emits distinct provider 'hamgit'
+                $resHg = Convert-ArchiveToText -Path 'hamgit.ir/uni/cs/service.git' -UseGitIgnore -AsJson -PassThru
+                $expectedHgJson = Join-Path $cwdDir 'uni-cs-service.json'
+
+                $resHg.ExitCode | Should -Be 0
+                $resHg.SourceProvider | Should -Be 'hamgit'
+                $resHg.OutputFormat | Should -Be 'JSON'
+                $resHg.OutputPath | Should -Be $expectedHgJson
+                (Test-Path -LiteralPath $expectedHgJson) | Should -BeTrue
+
+                $rawHgJson = [System.IO.File]::ReadAllText($expectedHgJson, $utf8)
+                $rawHgJson | Should -Match '"startTimeUtc"\s*:\s*"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z"'
+                $rawHgJson | Should -Match '"endTimeUtc"\s*:\s*"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z"'
+                $rawHgJson | Should -Not -Match 'ArchiveLens_Hamgit_'
+
+                $parsedHg = $rawHgJson | ConvertFrom-Json
+                $parsedHg.schemaVersion | Should -Be '1.3.0'
+                $parsedHg.source.provider | Should -Be 'hamgit'
+                $parsedHg.source.repository | Should -Be 'uni/cs/service'
+                $parsedHg.source.url | Should -Be 'https://hamgit.ir/uni/cs/service'
+                @($parsedHg.files | ForEach-Object { $_.relativePath }) | Should -Contain 'src/main.py'
+                @($parsedHg.files | ForEach-Object { $_.relativePath }) | Should -Not -Contain 'build/out.bin'
+
+                # 3. -KeepRepoRootFolder preserves wrapper prefix
+                $keptHg = Convert-ArchiveToText -Path 'https://hamgit.ir/uni/cs/service' -KeepRepoRootFolder -UseGitIgnore -AsJson -Stdout | ConvertFrom-Json
+                $keptHg.source.provider | Should -Be 'hamgit'
+                @($keptHg.files | ForEach-Object { $_.relativePath }) | Should -Contain 'service-main-9f8e7d6c/README.md'
+            }
+            finally
+            {
+                Pop-Location
+            }
+
+            $afterZips = @(Get-ChildItem -LiteralPath $tempRoot -File -Filter 'ArchiveLens_*.zip' -ErrorAction SilentlyContinue | Select-Object -ExpandProperty FullName)
+            $leaked = @($afterZips | Where-Object { $beforeZips -notcontains $_ })
+            $leaked.Count | Should -Be 0
+        }
+
+        It 'Enforces unified -GitToken and -Token auth cascade, HAMGIT_TOKEN precedence, and host-scoped glab CLI isolation' {
+            $fixtureZip = Join-Path $script:WorkDir 'private_gl_fixture.zip'
+            $utf8 = [System.Text.UTF8Encoding]::new($false)
+            New-TestZipFromHashtables -ZipPath $fixtureZip -Entries @(
+                @{ Path = 'proj-main-aaaa1111/secret.txt'; Bytes = $utf8.GetBytes("private gitlab/hamgit ok`n") }
+            )
+
+            $global:__ArchiveLensTestFixtureZip = $fixtureZip
+            $global:__ArchiveLensTestGitLabCalls = [System.Collections.Generic.List[hashtable]]::new()
+            $global:__ArchiveLensTestGlabHostsQueried = [System.Collections.Generic.List[string]]::new()
+            $global:__ArchiveLensTestGlabTokenValue = $null
+            $global:__ArchiveLensTestPromptTokenValue = $null
+            $global:__ArchiveLensTestFailStatuses = [System.Collections.Generic.Queue[int]]::new()
+
+            Mock -ModuleName 'ArchiveLens' Get-GitLabCliToken {
+                $global:__ArchiveLensTestGlabHostsQueried.Add($ApiHost)
+                if ([string]::IsNullOrEmpty($global:__ArchiveLensTestGlabTokenValue)) { return $null }
+                $sec = [System.Security.SecureString]::new()
+                foreach ($ch in $global:__ArchiveLensTestGlabTokenValue.ToCharArray()) { $sec.AppendChar($ch) }
+                $sec.MakeReadOnly()
+                return $sec
+            }
+            Mock -ModuleName 'ArchiveLens' Read-ArchiveLensSecretInteractive {
+                if ([string]::IsNullOrEmpty($global:__ArchiveLensTestPromptTokenValue)) { return $null }
+                $sec = [System.Security.SecureString]::new()
+                foreach ($ch in $global:__ArchiveLensTestPromptTokenValue.ToCharArray()) { $sec.AppendChar($ch) }
+                $sec.MakeReadOnly()
+                return $sec
+            }
+            Mock -ModuleName 'ArchiveLens' Invoke-GitLabZipballHttpDownload {
+                $plain = $null
+                if ($null -ne $Token -and $Token.Length -gt 0)
+                {
+                    $bstr = [System.Runtime.InteropServices.Marshal]::SecureStringToBSTR($Token)
+                    try
+                    {
+                        $plain = [System.Runtime.InteropServices.Marshal]::PtrToStringBSTR($bstr)
+                    }
+                    finally
+                    {
+                        [System.Runtime.InteropServices.Marshal]::ZeroFreeBSTR($bstr)
+                    }
+                }
+                $global:__ArchiveLensTestGitLabCalls.Add(@{
+                    Provider   = $RepoInfo.Provider
+                    ApiHost    = $RepoInfo.ApiHost
+                    AuthSource = $AuthSource
+                    EnvVar     = $EnvironmentVariable
+                    TokenValue = $plain
+                })
+
+                if ($global:__ArchiveLensTestFailStatuses.Count -gt 0)
+                {
+                    $statusToFail = $global:__ArchiveLensTestFailStatuses.Dequeue()
+                    $ex = & (Get-Module 'ArchiveLens') {
+                        param($ri, $sc, $as, $ev)
+                        New-GitLabDownloadException -RepoInfo $ri -StatusCode $sc -AuthSource $as -EnvironmentVariable $ev
+                    } $RepoInfo $statusToFail $AuthSource $EnvironmentVariable
+                    throw $ex
+                }
+
+                Copy-Item -LiteralPath $global:__ArchiveLensTestFixtureZip -Destination $DestinationPath -Force
+                return @{ FilePath = $DestinationPath; BytesDownloaded = (Get-Item -LiteralPath $DestinationPath).Length }
+            }
+
+            $secureToken = [System.Security.SecureString]::new()
+            foreach ($ch in 'glpat-tier1_secure_token_123456789'.ToCharArray()) { $secureToken.AppendChar($ch) }
+            $secureToken.MakeReadOnly()
+
+            try
+            {
+                $env:HAMGIT_TOKEN = 'glpat-env_hamgit_token_123456789'
+                $env:GITLAB_TOKEN = 'glpat-env_gitlab_token_123456789'
+                $env:GL_TOKEN = 'glpat-env_gl_token_123456789'
+                $global:__ArchiveLensTestGlabTokenValue = 'glpat-glab_cli_token_123456789'
+
+                # 1. Unified -GitToken (SecureString) beats -Token and env vars; stays undisposed
+                [void](Convert-ArchiveToText -Path 'https://hamgit.ir/org/proj' -GitToken $secureToken -Token 'glpat-plain_token_123456789' -AsJson -Stdout -NoInteractive)
+                $global:__ArchiveLensTestGitLabCalls[-1].AuthSource | Should -Be 'ParameterSecure'
+                $global:__ArchiveLensTestGitLabCalls[-1].TokenValue | Should -Be 'glpat-tier1_secure_token_123456789'
+                $secureToken.Length | Should -Be 34
+
+                # 2. Unified -Token alias beats env vars
+                [void](Convert-ArchiveToText -Path 'https://gitlab.com/org/proj' -Token 'glpat-plain_token_123456789' -AsJson -Stdout -NoInteractive)
+                $global:__ArchiveLensTestGitLabCalls[-1].AuthSource | Should -Be 'ParameterPlaintext'
+                $global:__ArchiveLensTestGitLabCalls[-1].TokenValue | Should -Be 'glpat-plain_token_123456789'
+
+                # 3. Hamgit prefers HAMGIT_TOKEN over GITLAB_TOKEN and GL_TOKEN
+                [void](Convert-ArchiveToText -Path 'https://hamgit.ir/org/proj' -AsJson -Stdout -NoInteractive)
+                $global:__ArchiveLensTestGitLabCalls[-1].EnvVar | Should -Be 'HAMGIT_TOKEN'
+                $global:__ArchiveLensTestGitLabCalls[-1].TokenValue | Should -Be 'glpat-env_hamgit_token_123456789'
+
+                # 4. GitLab uses GITLAB_TOKEN and ignores HAMGIT_TOKEN
+                [void](Convert-ArchiveToText -Path 'https://gitlab.com/org/proj' -AsJson -Stdout -NoInteractive)
+                $global:__ArchiveLensTestGitLabCalls[-1].EnvVar | Should -Be 'GITLAB_TOKEN'
+                $global:__ArchiveLensTestGitLabCalls[-1].TokenValue | Should -Be 'glpat-env_gitlab_token_123456789'
+
+                # 5. Tier 3 glab CLI queries the exact host (hamgit.ir vs gitlab.com)
+                Remove-Item Env:\HAMGIT_TOKEN -ErrorAction SilentlyContinue
+                Remove-Item Env:\GITLAB_TOKEN -ErrorAction SilentlyContinue
+                Remove-Item Env:\GL_TOKEN -ErrorAction SilentlyContinue
+
+                [void](Convert-ArchiveToText -Path 'https://hamgit.ir/org/proj' -AsJson -Stdout -NoInteractive)
+                $global:__ArchiveLensTestGitLabCalls[-1].AuthSource | Should -Be 'GitLabCli'
+                $global:__ArchiveLensTestGlabHostsQueried[-1] | Should -Be 'hamgit.ir'
+
+                [void](Convert-ArchiveToText -Path 'https://gitlab.com/org/proj' -AsJson -Stdout -NoInteractive)
+                $global:__ArchiveLensTestGitLabCalls[-1].AuthSource | Should -Be 'GitLabCli'
+                $global:__ArchiveLensTestGlabHostsQueried[-1] | Should -Be 'gitlab.com'
+
+                # 6. Tier 4 interactive retry on HTTP 404
+                $global:__ArchiveLensTestGlabTokenValue = $null
+                $global:__ArchiveLensTestPromptTokenValue = 'glpat-interactive_retry_9999999'
+                $global:__ArchiveLensTestFailStatuses.Enqueue(404)
+                Mock -ModuleName 'ArchiveLens' Test-ArchiveLensInteractiveAllowed { return $true }
+
+                $retryParsed = Convert-ArchiveToText -Path 'https://hamgit.ir/org/proj' -AsJson -Stdout | ConvertFrom-Json
+                $retryParsed.files[0].content | Should -BeExactly "private gitlab/hamgit ok`n"
+                $global:__ArchiveLensTestGitLabCalls[-2].AuthSource | Should -Be 'None'
+                $global:__ArchiveLensTestGitLabCalls[-1].AuthSource | Should -Be 'Interactive'
+                $global:__ArchiveLensTestGitLabCalls[-1].TokenValue | Should -Be 'glpat-interactive_retry_9999999'
+
+                # 7. Explicit Tier 1 token fails fast on HTTP 401 without prompting interactively
+                $callsBefore = $global:__ArchiveLensTestGitLabCalls.Count
+                $global:__ArchiveLensTestFailStatuses.Enqueue(401)
+                { Convert-ArchiveToText -Path 'https://hamgit.ir/org/proj' -Token 'glpat-bad_explicit_123456789' -AsJson -Stdout -ErrorAction Stop } | Should -Throw '*HTTP 401*'
+                ($global:__ArchiveLensTestGitLabCalls.Count - $callsBefore) | Should -Be 1
+            }
+            finally
+            {
+                $secureToken.Dispose()
+            }
+        }
+
+        It 'Translates GitLab and Hamgit HTTP errors, scrubs GitLab tokens and headers, and honors -WhatIf without network calls' {
+            InModuleScope 'ArchiveLens' {
+                $hgInfo = ConvertFrom-GitLabRepositoryUrl -RepositoryUrl 'https://hamgit.ir/team/app/-/tree/main'
+
+                $ex401 = New-GitLabDownloadException -RepoInfo $hgInfo -StatusCode 401 -AuthSource 'ParameterPlaintext'
+                $ex401.Message | Should -Match 'Hamgit authentication failed.*HTTP 401.*-GitTokenPlaintext'
+
+                $exRate = New-GitLabDownloadException -RepoInfo $hgInfo -StatusCode 403 -AuthSource 'None' -RateLimitRemaining '0' -RateLimitReset '1766620800'
+                $exRate.Message | Should -Match 'Hamgit API rate limit exceeded.*2025-12-25T00:00:00Z'
+
+                $ex429 = New-GitLabDownloadException -RepoInfo $hgInfo -StatusCode 429 -AuthSource 'GitLabCli' -RetryAfter '30'
+                $ex429.Message | Should -Match 'HTTP 429 Too Many Requests.*30 seconds'
+
+                $ex404 = New-GitLabDownloadException -RepoInfo $hgInfo -StatusCode 404 -AuthSource 'None'
+                $ex404.Message | Should -Match 'HAMGIT_TOKEN.*glab auth login --hostname hamgit\.ir'
+
+                $dirty = 'PRIVATE-TOKEN: glpat-SecretTokenValue123456789 JOB-TOKEN: xyz987 https://hamgit.ir/a/b?private_token=TOPSECRET55 gloas-AbCdEfGhIjKlMnOpQr'
+                $clean = Remove-ArchiveLensSensitiveText -Text $dirty
+                $clean | Should -Not -Match 'SecretTokenValue'
+                $clean | Should -Not -Match 'xyz987'
+                $clean | Should -Not -Match 'TOPSECRET55'
+                $clean | Should -Not -Match 'gloas-AbCdEf'
+                $clean | Should -Match '\[REDACTED\]'
+            }
+
+            $whatIfOut = Join-Path $script:WorkDir 'HamgitWhatIf.txt'
+            Mock -ModuleName 'ArchiveLens' Get-GitLabCliToken { return $null }
+            Mock -ModuleName 'ArchiveLens' Invoke-GitLabZipballHttpDownload { throw 'Should not be called under -WhatIf' }
+
+            Convert-ArchiveToText -Path 'https://hamgit.ir/team/app' -OutputPath $whatIfOut -WhatIf
+            (Test-Path -LiteralPath $whatIfOut) | Should -BeFalse
+            Should -Invoke Invoke-GitLabZipballHttpDownload -ModuleName 'ArchiveLens' -Times 0 -Exactly
         }
     }
 
@@ -3296,7 +4130,7 @@ Describe 'ArchiveLens Core Functionality' {
             $helpRun.ExitCode | Should -Be 0
             $helpRun.StdErr | Should -BeNullOrEmpty
             $helpRun.StdOut | Should -Match 'USAGE:'
-            $helpRun.StdOut | Should -Match '-IgnoreFile'
+            $helpRun.StdOut | Should -Match '-IgnoreFiles'
             $helpRun.StdOut | Should -Match '-UseGitIgnore'
             $helpRun.StdOut | Should -Match '-ExcludePattern'
             $helpRun.StdOut | Should -Match '-GitHubToken'
@@ -3304,7 +4138,7 @@ Describe 'ArchiveLens Core Functionality' {
             $helpRun.StdOut | Should -Match '-KeepRepoRootFolder'
         }
 
-        It 'Expands comma-separated -IgnoreFile with dot shorthand and rejects untrusted remote URLs with ExitCode 1 via ArchiveToText.cmd' {
+        It 'Expands comma-separated -IgnoreFiles with dot shorthand and rejects untrusted remote URLs with ExitCode 1 via ArchiveToText.cmd' {
             $cmdCwd = Join-Path $script:WorkDir 'CmdMultiIgnore'
             $rulesSub = Join-Path $cmdCwd 'rules'
             [void][System.IO.Directory]::CreateDirectory($rulesSub)
@@ -3325,8 +4159,8 @@ Describe 'ArchiveLens Core Functionality' {
                 @{ Path = 'src/ok.txt'; Bytes = $utf8.GetBytes("ok`n") }
             )
 
-            # 1. Comma-separated -IgnoreFile with bare name, '.' CWD shorthand, and relative path
-            $okCmd = Invoke-ArchiveToTextCmd -ArgumentsAfterCmd "`"$zipPath`" -IgnoreFile `"base.ignore, ., rules\override.ignore`" -AsJson -Stdout" -WorkingDirectory $cmdCwd
+            # 1. Comma-separated -IgnoreFiles with bare name, '.' CWD shorthand, and relative path
+            $okCmd = Invoke-ArchiveToTextCmd -ArgumentsAfterCmd "`"$zipPath`" -IgnoreFiles `"base.ignore, ., rules\override.ignore`" -AsJson -Stdout" -WorkingDirectory $cmdCwd
             $okCmd.ExitCode | Should -Be 0
             $okCmd.StdErr | Should -BeNullOrEmpty
             $parsed = $okCmd.StdOut | ConvertFrom-Json
@@ -3377,9 +4211,9 @@ Describe 'ArchiveLens Core Functionality' {
             $failOverwrite.ExitCode | Should -Be 1
             $failOverwrite.StdErr | Should -Match 'already exists'
 
-            # 3. Fatal error (ExitCode 1): missing explicit -IgnoreFile
+            # 3. Fatal error (ExitCode 1): missing explicit -IgnoreFiles
             $missingIgn = Join-Path $specialDir 'missing.ignore'
-            $failIgnore = Invoke-ArchiveToTextCmd -ArgumentsAfterCmd "`"$zipPath`" -IgnoreFile `"$missingIgn`" -Force"
+            $failIgnore = Invoke-ArchiveToTextCmd -ArgumentsAfterCmd "`"$zipPath`" -IgnoreFiles `"$missingIgn`" -Force"
             $failIgnore.ExitCode | Should -Be 1
             $failIgnore.StdErr | Should -Match 'Explicit ignore file not found'
 
@@ -3419,6 +4253,31 @@ Describe 'ArchiveLens Core Functionality' {
             $warnRun.ExitCode | Should -Be 0
             $warnRun.StdErr | Should -Match 'WARNING:.*TokenizerModel.*has no effect without -EstimateTokens'
             ($warnRun.StdOut | ConvertFrom-Json).schemaVersion | Should -Be '1.2.0'
+        }
+
+        It 'Inspects a local folder via ArchiveToText.cmd and documents GitLab, Hamgit, and unified token options in built-in help' {
+            $cmdFolder = Join-Path $script:WorkDir 'CmdLocalDir'
+            $utf8 = [System.Text.UTF8Encoding]::new($false)
+            New-TestSourceTree -RootDir $cmdFolder -Entries @(
+                @{ Path = '.gitignore'; Bytes = $utf8.GetBytes("*.log`n") },
+                @{ Path = 'ignore.log'; Bytes = $utf8.GetBytes("ignored`n") },
+                @{ Path = 'app.py'; Bytes = $utf8.GetBytes("print('cmd folder ok')`n") }
+            )
+
+            $dirRun = Invoke-ArchiveToTextCmd -ArgumentsAfterCmd "`"$cmdFolder`" -UseGitIgnore -AsJson -Stdout"
+            $dirRun.ExitCode | Should -Be 0
+            $dirRun.StdErr | Should -BeNullOrEmpty
+            $parsedDir = $dirRun.StdOut | ConvertFrom-Json
+            $parsedDir.archiveFormat | Should -Be 'DIRECTORY'
+            $parsedDir.summary.excluded | Should -Be 1
+            @($parsedDir.files | ForEach-Object { $_.relativePath }) | Should -Contain 'app.py'
+
+            $helpRun = Invoke-ArchiveToTextCmd -ArgumentsAfterCmd '--help'
+            $helpRun.ExitCode | Should -Be 0
+            $helpRun.StdOut | Should -Match 'GitLab'
+            $helpRun.StdOut | Should -Match 'Hamgit'
+            $helpRun.StdOut | Should -Match '-GitToken'
+            $helpRun.StdOut | Should -Match '-Token'
         }
     }
 
@@ -3461,10 +4320,10 @@ Describe 'ArchiveLens Core Functionality' {
             }
         }
 
-        It 'Default Install: installs the current version into its directory without touching existing version folders' {
+        It 'Default Install: installs the current version without touching existing version folders and keeps bin pinned to the highest installed version' {
             New-MockInstalledVersion -VersionString '0.1.0'
             New-MockInstalledVersion -VersionString '0.2.0'
-            New-MockInstalledVersion -VersionString '1.0.0'
+            New-MockInstalledVersion -VersionString '1.0.0' -Layout 'Modular'
 
             & $script:InstallScriptPath -ModuleRoots $script:MockModuleRoots -InstallRoot $script:MockCliRoot -SkipEnvironmentPath
 
@@ -3476,6 +4335,8 @@ Describe 'ArchiveLens Core Functionality' {
                 (Test-Path -LiteralPath (Join-Path $root '1.0.0\ArchiveLens.psd1')) | Should -BeTrue
             }
             (Test-Path -LiteralPath (Join-Path $script:MockCliBin 'ArchiveToText.cmd')) | Should -BeTrue
+            $cliManifest = Import-PowerShellDataFile -Path (Join-Path $script:MockCliBin 'ArchiveLens.psd1')
+            $cliManifest['ModuleVersion'] | Should -Be '1.0.0'
         }
 
         It '-CleanInstall: installs the current version and deletes all other older and newer version folders' {

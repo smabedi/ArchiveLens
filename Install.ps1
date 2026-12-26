@@ -5,7 +5,7 @@ Installs or uninstalls ArchiveLens for the current Windows user with side-by-sid
 
 .DESCRIPTION
 Copies the ArchiveLens module to the current user's PowerShell Modules directory under a version-specific
-subdirectory (e.g., Documents\PowerShell\Modules\ArchiveLens\0.5.1 and Documents\WindowsPowerShell\Modules\ArchiveLens\0.5.1),
+subdirectory (e.g., Documents\PowerShell\Modules\ArchiveLens\0.10.0 and Documents\WindowsPowerShell\Modules\ArchiveLens\0.10.0),
 and installs the CMD launcher (ArchiveToText.cmd) into %LOCALAPPDATA%\Programs\ArchiveLens\bin.
 Supports side-by-side installations, targeted version pruning, and automatic cleanup of the shared CLI launcher
 and User PATH entry when all versions are uninstalled.
@@ -459,9 +459,19 @@ function Add-CliDirectoryToUserPath
         if ( $PSCmdlet.ShouldProcess('HKCU\Environment\Path', "Add '$CliBinDirectory' to User PATH"))
         {
             [Environment]::SetEnvironmentVariable('Path', $updatedPath, 'User')
-            if ($env:PATH -notlike "*$CliBinDirectory*")
+            $sessionEntries = @($env:PATH -split ';' | Where-Object { -not [string]::IsNullOrWhiteSpace($_) })
+            $inSessionPath = $false
+            foreach ($sEntry in $sessionEntries)
             {
-                $env:PATH = "$($env:PATH.TrimEnd(';') );$CliBinDirectory"
+                if ([string]::Equals((Get-NormalizedPathEntry -Entry $sEntry), $normTarget, [System.StringComparison]::OrdinalIgnoreCase))
+                {
+                    $inSessionPath = $true
+                    break
+                }
+            }
+            if (-not $inSessionPath)
+            {
+                $env:PATH = if ([string]::IsNullOrWhiteSpace($env:PATH)) { $CliBinDirectory } else { "$($env:PATH.TrimEnd(';'));$CliBinDirectory" }
             }
             Write-Host "Added '$CliBinDirectory' to your User PATH." -ForegroundColor Green
             Write-Host "NOTE: Restart any already-open CMD or PowerShell windows for the updated PATH to take effect." -ForegroundColor Yellow
@@ -516,6 +526,17 @@ function Remove-SharedCliAndPath
                     [Environment]::SetEnvironmentVariable('Path', $newPath, 'User')
                     Write-Host "Removed '$CliBinDirectory' from User PATH." -ForegroundColor Green
                 }
+            }
+
+            if (-not [string]::IsNullOrWhiteSpace($env:PATH))
+            {
+                $sessionEntries = @(
+                    $env:PATH -split ';' | Where-Object {
+                        -not [string]::IsNullOrWhiteSpace($_) -and
+                        -not [string]::Equals((Get-NormalizedPathEntry -Entry $_), $normTarget, [System.StringComparison]::OrdinalIgnoreCase)
+                    }
+                )
+                $env:PATH = $sessionEntries -join ';'
             }
         }
     }
@@ -812,17 +833,36 @@ elseif ($RemoveOlderVersions)
         -ReasonDescription "RemoveOlderVersions: Version < $currentVersion")
 }
 
-# 3. Install CMD launcher and runtime files to %LOCALAPPDATA%\Programs\ArchiveLens\bin
-Copy-PackageFilesToDirectory `
-    -SourceDirectory $PSScriptRoot `
-    -DestinationDirectory $cliBinDir `
-    -FileNames $requiredFiles `
-    -DirectoryNames $requiredDirectories `
-    -ActionLabel 'Install CMD launcher and scripts'
-
-if (-not $WhatIfPreference)
+# 3. Install or synchronize CMD launcher to the highest installed version in %LOCALAPPDATA%\Programs\ArchiveLens\bin
+$installedAfter = @(Get-RemainingInstalledVersions -TargetModuleRoots $moduleTargets)
+if ($installedAfter.Count -gt 0 -and $installedAfter[0].Version -gt $currentVersion)
 {
-    Write-Host "Installed CMD launcher to: $cliBinDir" -ForegroundColor Green
+    $highestVerDir = $installedAfter[0]
+    Copy-PackageFilesToDirectory `
+        -SourceDirectory $highestVerDir.FullPath `
+        -DestinationDirectory $cliBinDir `
+        -FileNames $requiredFiles `
+        -DirectoryNames $requiredDirectories `
+        -ActionLabel "Synchronize CMD launcher with highest installed version ($($highestVerDir.FolderName))"
+
+    if (-not $WhatIfPreference)
+    {
+        Write-Host "Kept CMD launcher synchronized with highest installed version ($($highestVerDir.FolderName)) at: $cliBinDir" -ForegroundColor Cyan
+    }
+}
+else
+{
+    Copy-PackageFilesToDirectory `
+        -SourceDirectory $PSScriptRoot `
+        -DestinationDirectory $cliBinDir `
+        -FileNames $requiredFiles `
+        -DirectoryNames $requiredDirectories `
+        -ActionLabel 'Install CMD launcher and scripts'
+
+    if (-not $WhatIfPreference)
+    {
+        Write-Host "Installed CMD launcher to: $cliBinDir" -ForegroundColor Green
+    }
 }
 
 # 4. Optionally add $cliBinDir to User PATH without duplication

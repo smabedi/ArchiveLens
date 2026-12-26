@@ -27,8 +27,10 @@ ArchiveLens/
 ├── Private/                  # Internal domain-grouped helpers (never exported)
 │   ├── ArchiveFormats.ps1
 │   ├── CredentialHelpers.ps1
+│   ├── DirectoryScanner.ps1
 │   ├── FileClassification.ps1
 │   ├── GitHubClient.ps1
+│   ├── GitLabClient.ps1
 │   ├── IgnoreEngine.ps1
 │   ├── LifecycleHelpers.ps1
 │   ├── PathHelpers.ps1

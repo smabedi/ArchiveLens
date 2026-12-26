@@ -84,7 +84,7 @@ function Test-SevenZipEncryptionErrorText
         return $false
     }
 
-    if ($OutputText -match '(?i)(Wrong password|Can\s?not open encrypted archive|Data Error in encrypted file|CRC Failed in encrypted file|Encrypted)')
+    if ($OutputText -match '(?i)(Wrong password|Can\s?not open encrypted archive|Data Error in encrypted file|CRC Failed in encrypted file|Enter password)')
     {
         return $true
     }
@@ -352,33 +352,30 @@ function Invoke-SevenZipSinglePass
                     $hasEncryptedEntries = $true
                 }
 
-                if ($null -ne $currentEntry.Size)
+                [long]$sizeVal = if ($null -ne $currentEntry.Size) { [long]$currentEntry.Size } else { 0L }
+                $cumulativeBytes += $sizeVal
+                if ($cumulativeBytes -gt $MaxTotalBytes)
                 {
-                    [long]$sizeVal = $currentEntry.Size
-                    $cumulativeBytes += $sizeVal
-                    if ($cumulativeBytes -gt $MaxTotalBytes)
-                    {
-                        $limitMB = [Math]::Round($MaxTotalBytes / 1MB, 2)
-                        throw [System.InvalidOperationException]::new(
-                            "$FormatLabel archive cumulative uncompressed size exceeds the configured safety limit of $limitMB MB (-MaxTotalSizeMB)."
-                        )
-                    }
-
-                    $entryRelPath = if ([string]::IsNullOrWhiteSpace($currentEntry.Path))
-                    {
-                        [System.IO.Path]::GetFileNameWithoutExtension($ArchivePath)
-                    }
-                    else
-                    {
-                        ConvertTo-ArchiveRelativePath -RelativePath $currentEntry.Path
-                    }
-
-                    $discoveredEntries.Add([PSCustomObject]@{
-                        RelativePath = $entryRelPath
-                        SizeBytes    = $sizeVal
-                        IsReparse    = $false
-                    })
+                    $limitMB = [Math]::Round($MaxTotalBytes / 1MB, 2)
+                    throw [System.InvalidOperationException]::new(
+                        "$FormatLabel archive cumulative uncompressed size exceeds the configured safety limit of $limitMB MB (-MaxTotalSizeMB)."
+                    )
                 }
+
+                $entryRelPath = if ([string]::IsNullOrWhiteSpace($currentEntry.Path))
+                {
+                    [System.IO.Path]::GetFileNameWithoutExtension($ArchivePath)
+                }
+                else
+                {
+                    ConvertTo-ArchiveRelativePath -RelativePath $currentEntry.Path
+                }
+
+                $discoveredEntries.Add([PSCustomObject]@{
+                    RelativePath = $entryRelPath
+                    SizeBytes    = $sizeVal
+                    IsReparse    = $false
+                })
             }
 
             $currentEntry = $null

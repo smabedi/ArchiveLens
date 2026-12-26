@@ -3,22 +3,23 @@
 **ArchiveLens** (`Convert-ArchiveToText` / `ArchiveToText`) is a security-conscious Windows command-line utility and
 PowerShell module that inspects local `.zip`, `.rar`, `.7z`, `.tar`, `.gz`, `.tgz`, `.bz2`, `.xz`, and `.zst` archives
 (including compound `.tar.gz`, `.tar.bz2`, `.tar.xz`, and `.tar.zst` bundles, as well as password-protected `.zip`,
-`.rar`, and `.7z` archives) **and** public or private **GitHub repository URLs**, consolidating their file inventory,
-diagnostics, optional LLM token estimates, `.archivelensignore` / `.gitignore` exclusions, and readable text contents
-into a single, deterministic UTF-8 `.txt` or structured `.json` report.
+`.rar`, and `.7z` archives), **local folders/directories**, **and** public or private **GitHub, GitLab (`gitlab.com`),
+and Hamgit (`hamgit.ir`) repository URLs**, consolidating their file inventory, diagnostics, optional LLM token
+estimates, `.archivelensignore` / `.gitignore` exclusions, and readable text contents into a single, deterministic UTF-8
+`.txt` or structured `.json` report.
 
 ## Purpose & Use Cases
 
 Modern Large Language Models (LLMs), automated CI/CD checks, and code analysis workflows frequently need to inspect an
-entire software repository, configuration bundle, or documentation archive at once. Uploading raw archives or manually
-copying repository files is slow and error-prone.
+entire software repository, local workspace folder, configuration bundle, or documentation archive at once. Uploading raw
+archives or manually copying repository files is slow and error-prone.
 
 ArchiveLens solves this by producing a **self-contained inspection report** (human/LLM-readable text or machine-readable
 JSON) that immediately shows:
 
-- Which archive or GitHub repository/branch was processed, whether it was encrypted, when it ran, and whether any errors occurred.
+- Which archive, local directory, or remote Git repository/branch was processed, whether it was encrypted, when it ran, and whether any errors occurred.
 - Approximate per-file, content, and full-report LLM token budgets (when `-EstimateTokens` is enabled).
-- A complete, deterministically sorted inventory of every file inside the archive or repository.
+- A complete, deterministically sorted inventory of every file inside the source.
 - Explicit reasons for every skipped binary file, excluded path (`.git`, sensitive files, `.archivelensignore` / `.gitignore` rules), or failed decode.
 - The exact relative path and text contents of every readable file.
 
@@ -28,19 +29,26 @@ JSON) that immediately shows:
 
 - **Cross-Shell Usability:** Use `Convert-ArchiveToText` (or alias `ArchiveToText`) in **PowerShell 7** and **Windows
   PowerShell 5.1**, or `ArchiveToText` directly in **Windows CMD**.
-- **Direct GitHub Repository URL Support (Public & Private):** Pass any GitHub repository URL (`https://github.com/owner/repo`,
-  `.../repo.git`, `.../tree/<branch-or-tag>` including slash-containing branch names like `/tree/feat/oauth-flow`, or
-  scheme-less `github.com/owner/repo`) directly to `-ArchivePath`—no `git clone` or 7-Zip required. Includes strict
-  SSRF/HTTPS validation, streaming byte-limit enforcement, 4-tier authentication (parameters, `GITHUB_TOKEN`/`GH_TOKEN`,
-  automatic `gh` CLI discovery, and masked interactive PAT fallback), automatic `owner-repo-<commit>/` root-folder
-  stripping (opt out via `-KeepRepoRootFolder`), and guaranteed temporary download cleanup.
+- **Direct Local Folder / Directory Inspection:** Pass any local directory path (including `.`) directly to `-ArchivePath`
+  (alias `-Path`) with zero temporary extraction. Iteratively enforces `-MaxEntryCount` and `-MaxTotalSizeMB` during
+  traversal, never follows directory symlinks/junctions, prunes `.git/` by default (pass `-IncludeGit` to include), and
+  prevents self-ingestion of the target output or staging report.
+- **Direct GitHub, GitLab & Hamgit (`hamgit.ir`) Repository URL Support (Public & Private):** Pass any repository URL
+  from `github.com`, `gitlab.com`, or `hamgit.ir`—including `.git` suffixes, nested GitLab/Hamgit subgroups
+  (`group/subgroup/project`), branch/tag trees (`/tree/<ref>` and `/-/tree/<ref>`, including slash-containing branches
+  like `feat/oauth-flow`), or scheme-less shorthand (`github.com/owner/repo`, `gitlab.com/group/project`,
+  `hamgit.ir/group/project`)—directly to `-ArchivePath` / `-Path` with zero `git clone` or 7-Zip dependency. Includes
+  strict SSRF/HTTPS validation, PS 5.1 `HTTP 308` redirect & TLS 1.2 handling, streaming byte-limit enforcement, unified
+  4-tier authentication (`-GitToken` / `-Token`, provider environment variables, automatic `gh` / host-scoped `glab` CLI
+  discovery, and masked interactive PAT fallback), automatic zipball wrapper-folder stripping (opt out via
+  `-KeepRepoRootFolder`), and guaranteed temporary download cleanup.
 - **Graceful Encrypted Archive Support (`.zip`, `.rar`, `.7z`):** Safely decrypts ZipCrypto, WinZip AES-128/192/256,
   content-encrypted, and header-encrypted archives using `-Password` (`[SecureString]`), `-PasswordPlaintext` (`-Pass`),
   `$env:ARCHIVELENS_PASSWORD`, or masked 3-attempt interactive prompts—with zero-extraction metadata listing in fast
   `-ListOnly` when headers are unencrypted, strict credential hygiene, and automatic temporary-file cleanup on failure.
-- **Composable `.archivelensignore` & `-UseGitIgnore` Exclusion Engine:** Automatically discovers archive-embedded
+- **Composable `.archivelensignore` & `-UseGitIgnore` Exclusion Engine:** Automatically discovers source-embedded
   `.archivelensignore` rules, optionally honors `.gitignore` files via `-UseGitIgnore`, and lets you stack one or more
-  ordered external ignore files via `-IgnoreFile` (including `.` shorthand for the current working directory's
+  ordered external ignore files via `-IgnoreFiles` (including `.` shorthand for the current working directory's
   `.archivelensignore`) using `.gitignore`-compliant syntax (`**`, `!`, trailing `/`, anchored paths, character classes)
   with a ReDoS-proof linear-time matcher and authoritative `-ExcludeSensitive` OPSEC enforcement.
 - **Token & Context Budget Estimator (`-EstimateTokens` / `-TokenizerModel`):** Quickly budget LLM context window usage
@@ -48,26 +56,29 @@ JSON) that immediately shows:
   calibration profiles (`heuristic`, `cl100k_base`, `o200k_base`, `claude`) tailored for source code and multilingual
   scripts (Persian/Arabic, CJK, Cyrillic, emoji).
 - **Structured JSON Output (`-AsJson`) & Universal Stdout Piping (`-Stdout`):** Emit deterministic, RFC 8259 compliant
-  UTF-8 (no BOM) JSON (`schemaVersion: "1.2.0"` for local archives; `"1.3.0"` with `"source"` metadata for GitHub
-  repositories) or text reports either to disk or directly to `stdout` for seamless integration with `ConvertFrom-Json`,
-  `jq`, `Set-Clipboard`, Python, and CI/CD pipelines.
-- **Fast Dry-Run Inventory (`-ListOnly` / `-DeepScan`):** Inspect archive or repository contents without embedding full
-  file text, with optional byte-level classification via `-DeepScan`, in-memory `.zip` ignore rule evaluation, and fast
-  size-based or decoded token budgeting via `-EstimateTokens`.
+  UTF-8 (no BOM) JSON (`schemaVersion: "1.2.0"` for local archives/folders; `"1.3.0"` with `"source"` metadata and
+  distinct `"provider"` values `"github"`, `"gitlab"`, or `"hamgit"` for remote repositories) or text reports either to
+  disk or directly to `stdout` for seamless integration with `ConvertFrom-Json`, `jq`, `Set-Clipboard`, Python, and CI/CD
+  pipelines.
+- **Fast Dry-Run Inventory (`-ListOnly` / `-DeepScan`):** Inspect archive, folder, or repository contents without
+  embedding full file text, with optional byte-level classification via `-DeepScan`, zero-extraction ignore rule
+  evaluation for `.zip` archives and local folders, and fast size-based or decoded token budgeting via `-EstimateTokens`.
 - **Comprehensive Archive & Stream Support:**
-    - `.zip` & GitHub zipballs: Native `.NET` streaming inspection (`System.IO.Compression`) for unencrypted ZIPs, with
-      deterministic Central Directory encryption detection routing encrypted `.zip` archives seamlessly through **7-Zip (`7z.exe`)**.
+    - `.zip` & remote Git zipballs: Native `.NET` streaming inspection (`System.IO.Compression`) for unencrypted ZIPs,
+      with deterministic Central Directory encryption detection routing encrypted `.zip` archives seamlessly through
+      **7-Zip (`7z.exe`)**.
     - `.rar`, `.7z`, `.tar`: Automated **7-Zip (`7z.exe`)** container inspection and extraction.
     - `.gz`, `.tgz`, `.bz2`, `.xz`, `.zst`: Automated single-stream decompression **and** automatic two-stage TAR extraction
       for `.tar.gz`, `.tar.bz2`, `.tar.xz`, `.tar.zst`, and `.tgz` archives.
 - **Unicode & Multilingual Accuracy:** Strict BOM and byte-stream validation supporting UTF-8 (with/without BOM), UTF-16
   LE/BE, UTF-32 LE/BE, and configurable legacy fallback code pages—preserving Persian (فارسی), Arabic (العربية),
   Chinese, Cyrillic, and source code symbols without silent replacement corruption.
-- **Multi-Layered Binary Detection:** Combines known binary extension filtering, magic header byte signatures (`MZ`,
-  `ELF`, `PNG`, `PDF`, `SQLite`, `PK`, `Rar!`, `7z`, `XZ`, `ZST`, `BZh`, `GZIP`, `ustar`), NUL-byte scanning, and
+- **Multi-Layered Binary Detection:** Combines known binary extension filtering, tightened magic header byte signatures
+  (`MZ`, `ELF`, `PNG`, `PDF`, `SQLite`, `PK`, `Rar!`, `7z`, `XZ`, `ZST`, `BZh`, `GZIP`, `ustar`), NUL-byte scanning, and
   post-decode control-character plausibility checks.
-- **Hardened Extraction Security:** Blocks Zip-Slip path traversal (`..\`), symbolic link/reparse escapes, SSRF redirects,
-  and resource exhaustion (configurable entry count, per-file size, and cumulative download/uncompressed size caps).
+- **Hardened Security:** Blocks Zip-Slip path traversal (`..\`), multi-entry spoofed-header zip bombs, symbolic
+  link/reparse escapes, SSRF redirects, and resource exhaustion (configurable entry count, per-file size, and cumulative
+  size caps).
 - **Atomic Output Protection:** Never overwrites existing reports unless `-Force` is supplied, and writes to a staging
   file first so fatal download or extraction errors never leave behind a corrupt or misleading report.
 
@@ -78,9 +89,10 @@ JSON) that immediately shows:
 - **Operating System:** Windows 10 / Windows 11 / Windows Server 2016+
 - **Shells:** Windows PowerShell 5.1, PowerShell 7+, and Windows Command Prompt (`cmd.exe`)
 - **Dependencies:**
-    - Unencrypted `.zip` archives and **GitHub repository URLs**: Zero external dependencies (uses built-in `.NET`
-      `System.IO.Compression` and TLS 1.2 `HttpWebRequest`). Optional: [GitHub CLI (`gh`)](https://cli.github.com/)
-      for automatic private-repo authentication.
+    - Local folders/directories, unencrypted `.zip` archives, and **GitHub / GitLab / Hamgit repository URLs**: Zero
+      external dependencies (uses built-in `.NET` `System.IO.Compression` and TLS 1.2 `HttpWebRequest`). Optional:
+      [GitHub CLI (`gh`)](https://cli.github.com/) or [GitLab CLI (`glab`)](https://gitlab.com/gitlab-org/cli) for
+      automatic private-repo authentication.
     - Encrypted `.zip` (ZipCrypto / AES) and `.rar`, `.7z`, `.tar`, `.gz`, `.tgz`, `.bz2`, `.xz`, `.zst` archives:
       Requires **[7-Zip](https://www.7-zip.org/)** (`7z.exe`, v24.07+ recommended for native `.zst` support) installed in
       a standard directory (`C:\Program Files\7-Zip`), registered in the Windows Registry, on your `PATH`, or supplied
@@ -95,26 +107,26 @@ ArchiveLens installs per-user with **side-by-side semantic versioning** and **do
 Clone or download this repository and open **PowerShell** in the project folder:
 
 ```powershell
-# Default install: installs 0.9.0 into Modules\ArchiveLens\0.9.0\ alongside any other versions
+# Default install: installs 0.10.0 into Modules\ArchiveLens\0.10.0\ alongside any other versions
 .\Install.ps1 -AddToPath
 
-# Install 0.9.0 and remove any older version folders (< 0.9.0)
+# Install 0.10.0 and remove any older version folders (< 0.10.0)
 .\Install.ps1 -RemoveOlderVersions -AddToPath
 
-# Clean install: install 0.9.0 and delete all other version folders
+# Clean install: install 0.10.0 and delete all other version folders
 .\Install.ps1 -CleanInstall -AddToPath
 ```
 
 This script:
-1. Copies the `ArchiveLens` module to versioned subdirectories under your user PowerShell module directories for both **PowerShell 7** (`Documents\PowerShell\Modules\ArchiveLens\0.9.0`) and **Windows PowerShell 5.1** (`Documents\WindowsPowerShell\Modules\ArchiveLens\0.9.0`).
-2. Installs the command-line wrapper (`ArchiveToText.cmd` and runtime scripts) to `%LOCALAPPDATA%\Programs\ArchiveLens\bin`.
+1. Copies the `ArchiveLens` module to versioned subdirectories under your user PowerShell module directories for both **PowerShell 7** (`Documents\PowerShell\Modules\ArchiveLens\0.10.0`) and **Windows PowerShell 5.1** (`Documents\WindowsPowerShell\Modules\ArchiveLens\0.10.0`).
+2. Installs the command-line wrapper (`ArchiveToText.cmd` and runtime scripts) to `%LOCALAPPDATA%\Programs\ArchiveLens\bin` (keeping it synchronized with the highest installed version when installing side-by-side).
 3. Adds `%LOCALAPPDATA%\Programs\ArchiveLens\bin` to your user `PATH` (when `-AddToPath` is specified).
 
 ### Uninstallation
 
 Once installed, you do **not** need to keep the downloaded release folder to uninstall or manage versions. You can run the built-in `Uninstall-ArchiveLens` cmdlet from any PowerShell window (or use `.\Install.ps1 -Uninstall` from the repository folder).
 
-All version parameters accept strings with or without a leading `v`/`V` prefix (e.g., `0.8.0` or `v0.8.0`):
+All version parameters accept strings with or without a leading `v`/`V` prefix (e.g., `0.9.0` or `v0.9.0`):
 
 ```powershell
 # Default uninstall: removes all installed versions, the CLI wrapper, and the User PATH entry
@@ -123,11 +135,11 @@ Uninstall-ArchiveLens
 # Remove only a specific version
 Uninstall-ArchiveLens -TargetVersion v0.1.0
 
-# Remove versions strictly older than 0.9.0
-Uninstall-ArchiveLens -RemoveOlderThan 0.9.0
+# Remove versions strictly older than 0.10.0
+Uninstall-ArchiveLens -RemoveOlderThan 0.10.0
 
-# Remove versions older than or equal to 0.8.0
-Uninstall-ArchiveLens -RemoveOlderThanOrEqualTo v0.8.0
+# Remove versions older than or equal to 0.9.0
+Uninstall-ArchiveLens -RemoveOlderThanOrEqualTo v0.9.0
 ```
 
 *(Note: All flags above are also supported on `.\Install.ps1 -Uninstall`.)*
@@ -141,24 +153,27 @@ If a targeted uninstallation leaves zero versions of `ArchiveLens` on the system
 ### PowerShell (5.1 & 7+)
 
 ```powershell
-# Inspect a public GitHub repository (defaults to .\owner-repo.txt in current directory)
-Convert-ArchiveToText "[https://github.com/smabedi/ArchiveLens](https://github.com/smabedi/ArchiveLens)" -UseGitIgnore -EstimateTokens
+# Inspect a local project folder directly (defaults to sibling C:\Projects\MyRepo.txt; prunes .git/ automatically)
+Convert-ArchiveToText -Path "C:\Projects\MyRepo" -UseGitIgnore -EstimateTokens
 
-# Inspect a specific branch (including slash-containing names) using scheme-less shorthand
-Convert-ArchiveToText "[github.com/owner/repo/tree/feat/oauth-flow](https://github.com/owner/repo/tree/feat/oauth-flow)" -Stdout | Set-Clipboard
+# Copy the current working directory straight to the clipboard as an LLM-ready report
+Convert-ArchiveToText . -UseGitIgnore -ExcludeSensitive -Stdout | Set-Clipboard
+
+# Inspect a public GitHub repository (defaults to .\smabedi-ArchiveLens.txt in current directory)
+Convert-ArchiveToText "https://github.com/smabedi/ArchiveLens" -UseGitIgnore -EstimateTokens
+
+# Inspect a GitLab repository with nested subgroups and a slash-containing branch
+Convert-ArchiveToText "https://gitlab.com/group/subgroup/service/-/tree/feat/oauth-flow" -AsJson -Stdout | ConvertFrom-Json
+
+# Inspect a Hamgit (hamgit.ir) repository using scheme-less shorthand and a SecureString PAT
+$pat = Read-Host -AsSecureString "Hamgit PAT"
+Convert-ArchiveToText "hamgit.ir/team/backend" -GitToken $pat -UseGitIgnore -EstimateTokens
 
 # Stack multiple ordered ignore files ('.' loads .archivelensignore from the current working directory; later files win)
-Convert-ArchiveToText "[https://github.com/owner/repo](https://github.com/owner/repo)" -IgnoreFile "C:\Rules\base.ignore", ".", "overrides.ignore" -Force
+Convert-ArchiveToText "https://github.com/owner/repo" -IgnoreFiles "C:\Rules\base.ignore", ".", "overrides.ignore" -Force
 
-# Inspect a private GitHub repository automatically via GitHub CLI (gh auth login) or $env:GITHUB_TOKEN
-Convert-ArchiveToText "[https://github.com/org/private-repo](https://github.com/org/private-repo)" -AsJson -Stdout | ConvertFrom-Json
-
-# Inspect a private GitHub repository using a SecureString PAT
-$pat = Read-Host -AsSecureString "GitHub PAT"
-Convert-ArchiveToText "[https://github.com/org/private-repo](https://github.com/org/private-repo)" -GitHubToken $pat -Force
-
-# Preserve GitHub's auto-generated owner-repo-<commit>/ top-level folder
-Convert-ArchiveToText "[https://github.com/owner/repo](https://github.com/owner/repo)" -KeepRepoRootFolder -ListOnly
+# Preserve auto-generated remote zipball wrapper folder
+Convert-ArchiveToText "https://gitlab.com/group/project" -KeepRepoRootFolder -ListOnly
 
 # Basic local archive text report (outputs C:\Projects\MyRepo.txt; auto-applies archive .archivelensignore)
 Convert-ArchiveToText "C:\Projects\MyRepo.zip"
@@ -178,12 +193,6 @@ try {
     Remove-Item Env:\ARCHIVELENS_PASSWORD -ErrorAction SilentlyContinue
 }
 
-# Fast dry-run inventory of a content-encrypted ZIP/7Z without needing the password
-Convert-ArchiveToText "C:\Backups\Encrypted.zip" -ListOnly
-
-# Estimate LLM tokens using the default heuristic profile or a calibrated model profile
-Convert-ArchiveToText "C:\Projects\MyRepo.zip" -EstimateTokens -TokenizerModel o200k_base -Force
-
 # Pipe pure JSON with token metrics directly to PowerShell automation
 $data = Convert-ArchiveToText "C:\Projects\MyRepo.zip" -AsJson -Stdout -EstimateTokens -TokenizerModel cl100k_base | ConvertFrom-Json
 $data.summary | Select-Object tokenizerModel, estimatedContentTokens, estimatedTotalTokens
@@ -196,19 +205,22 @@ REM Display built-in CLI help or version
 ArchiveToText /?
 ArchiveToText --version
 
+REM Inspect a local project folder directly (outputs C:\Projects\MyRepo.txt)
+ArchiveToText "C:\Projects\MyRepo" -UseGitIgnore -EstimateTokens
+
 REM Inspect a public GitHub repository (outputs .\smabedi-ArchiveLens.txt)
-ArchiveToText "[https://github.com/smabedi/ArchiveLens](https://github.com/smabedi/ArchiveLens)" -UseGitIgnore -EstimateTokens
+ArchiveToText "https://github.com/smabedi/ArchiveLens" -UseGitIgnore -EstimateTokens
+
+REM Inspect a GitLab or Hamgit repository via environment variable (safer than passing tokens on the command line)
+set "HAMGIT_TOKEN=glpat-..."
+ArchiveToText "hamgit.ir/group/project/-/tree/main" -NoInteractive -AsJson -Stdout | jq ".source"
+set "HAMGIT_TOKEN="
+
+REM Convenience unified plaintext token flag (-Token; aliases -GHToken, -GLToken)
+ArchiveToText "https://gitlab.com/org/private-repo" -Token "glpat-..." -Force
 
 REM Stack multiple ordered ignore files (comma-separated, matching -ExcludePattern; '.' = CWD .archivelensignore)
-ArchiveToText "[https://github.com/smabedi/ArchiveLens](https://github.com/smabedi/ArchiveLens)" -IgnoreFile "C:\Rules\base.ignore,.,extra.ignore" -Force
-
-REM Inspect a private GitHub repository via environment variable (safer than passing tokens on the command line)
-set "GITHUB_TOKEN=github_pat_..."
-ArchiveToText "[github.com/org/private-repo/tree/main](https://github.com/org/private-repo/tree/main)" -NoInteractive -AsJson -Stdout | jq ".source"
-set "GITHUB_TOKEN="
-
-REM Convenience plaintext token flag (alias -GHToken) for quick local automation
-ArchiveToText "[https://github.com/org/private-repo](https://github.com/org/private-repo)" -GHToken "ghp_..." -Force
+ArchiveToText "https://github.com/smabedi/ArchiveLens" -IgnoreFiles "C:\Rules\base.ignore,.,extra.ignore" -Force
 
 REM Safer headless CMD decryption via environment variable
 set "ARCHIVELENS_PASSWORD=MySecretPassword"
@@ -222,34 +234,43 @@ ArchiveToText "C:\Projects\MyRepo.zip" -AsJson -Stdout -EstimateTokens | jq ".su
 
 ---
 
-## GitHub Repository URLs & PAT OPSEC Guidance
+## Remote Git Repository URLs (GitHub, GitLab & Hamgit) & PAT OPSEC
 
-ArchiveLens accepts GitHub repository URLs directly in `-ArchivePath` and downloads the repository archive via the official GitHub REST API zipball endpoint (`https://api.github.com/repos/<owner>/<repo>/zipball[/<ref>]`).
+ArchiveLens accepts remote repository URLs from **GitHub** (`github.com`), **GitLab** (`gitlab.com`), and **Hamgit**
+(`hamgit.ir`) directly in `-ArchivePath` / `-Path` and downloads their official REST API zipball archive without
+requiring `git clone`.
 
 ### Supported URL Formats & Wrapper-Folder Behavior
 
-- `https://github.com/owner/repo`
-- `https://github.com/owner/repo.git`
-- `https://github.com/owner/repo/tree/<branch-or-tag>` *(supports slash-containing branches such as `/tree/feat/oauth-flow`)*
-- `github.com/owner/repo` *(scheme-less shorthand)*
-- **Default Output Path:** When `-OutputPath` is omitted (and not in `-Stdout` mode), reports default to `<owner>-<repo>.txt` (or `.json` with `-AsJson`) in your **current working directory**.
-- **Wrapper-Folder Stripping:** GitHub zipballs wrap all files in an auto-generated `owner-repo-<commit>/` directory. ArchiveLens strips that single wrapper folder by default so relative paths, root `.archivelensignore`, `.gitignore`, and `-ExcludePattern` rules work cleanly from repository root. Pass `-KeepRepoRootFolder` to preserve it.
+- **GitHub:** `https://github.com/owner/repo[.git]`, `https://github.com/owner/repo/tree/<ref>`, `github.com/owner/repo`
+- **GitLab:** `https://gitlab.com/group/[subgroup/]project[.git]`, `https://gitlab.com/group/[subgroup/]project/-/tree/<ref>`, `gitlab.com/group/project`
+- **Hamgit:** `https://hamgit.ir/group/[subgroup/]project[.git]`, `https://hamgit.ir/group/[subgroup/]project/-/tree/<ref>`, `hamgit.ir/group/project`
+- **Default Output Path:** When `-OutputPath` is omitted (and not in `-Stdout` mode), reports default to
+  `<owner-or-namespace>-<repo>.txt` (or `.json` with `-AsJson`) in your **current working directory** (flattening nested
+  subgroups with hyphens, e.g. `group-subgroup-project.txt`).
+- **Wrapper-Folder Stripping:** Remote zipballs wrap all files in an auto-generated root directory (`owner-repo-<sha>/`
+  or `project-<ref>-<sha>/`). ArchiveLens strips that single wrapper folder by default so relative paths, root
+  `.archivelensignore`, `.gitignore`, and `-ExcludePattern` rules work cleanly from repository root. Pass
+  `-KeepRepoRootFolder` to preserve it.
 
 ### 4-Tier Authentication Cascade
 
-When downloading from GitHub, ArchiveLens resolves authentication in strict order:
+When downloading from a remote Git host, ArchiveLens resolves authentication in strict order:
 
-1. **Tier 1 (Explicit Parameter):** `-GitHubToken` (`[SecureString]`) -> `-GitHubTokenPlaintext` (alias `-GHToken`). If an explicitly supplied token returns `401`/`404`, ArchiveLens fails fast with exit code `1`.
-2. **Tier 2 (Environment):** `$env:GITHUB_TOKEN` -> `$env:GH_TOKEN`.
-3. **Tier 3 (GitHub CLI):** Silently checks if `gh` is installed and authenticated via `gh auth token` (zero errors if `gh` is absent or logged out).
-4. **Tier 4 (Interactive Fallback):** If an unauthenticated or ambient-token request returns `404` (GitHub's mask for private repos) or `401` and the session is interactive (`-NoInteractive` is not set, `stdin` is attached, and `stdout` is not redirected in `-Stdout` mode), ArchiveLens prompts once via masked `Read-Host -AsSecureString` and retries.
+1. **Tier 1 (Explicit Parameter):** `-GitToken` (`[SecureString]`; aliases `-GitHubToken`, `-GitLabToken`) -> `-GitTokenPlaintext` (aliases `-Token`, `-GHToken`, `-GLToken`, `-GitHubTokenPlaintext`, `-GitLabTokenPlaintext`). If an explicitly supplied token returns `401`/`404`, ArchiveLens fails fast with exit code `1`.
+2. **Tier 2 (Environment):**
+    - **GitHub:** `$env:GITHUB_TOKEN` -> `$env:GH_TOKEN`
+    - **GitLab:** `$env:GITLAB_TOKEN` -> `$env:GL_TOKEN`
+    - **Hamgit:** `$env:HAMGIT_TOKEN` -> `$env:GITLAB_TOKEN` -> `$env:GL_TOKEN`
+3. **Tier 3 (CLI Auto-Discovery):** Silently queries `gh auth token` (for GitHub) or host-scoped `glab config get token --host <host>` (for GitLab and Hamgit—ensuring a `gitlab.com` token is never sent to `hamgit.ir` or vice versa).
+4. **Tier 4 (Interactive Fallback):** If an unauthenticated or ambient-token request returns `404` or `401` and the session is interactive (`-NoInteractive` is not set, `stdin` is attached, and `stdout` is not redirected in `-Stdout` mode), ArchiveLens prompts once via masked `Read-Host -AsSecureString` and retries.
 
 ### PAT OPSEC & Download Security
 
-- **Minimal Token Scope:** Prefer a **fine-grained Personal Access Token** scoped only to target repositories with **`Contents: Read-only`** permission (or authenticate once via `gh auth login` so tokens stay managed by GitHub CLI).
-- **Avoid Shell History Leaks:** Prefer `gh auth login`, `$env:GITHUB_TOKEN` / `$env:GH_TOKEN`, or `-GitHubToken` (`[SecureString]`) over `-GitHubTokenPlaintext` (`-GHToken`) so tokens are never recorded in `PSReadLine` history or CI logs.
-- **SSRF & Token-Leak Prevention:** Only `https://github.com` (and `www.github.com`) URLs are accepted; embedded URL credentials (`user:pass@github.com`) and non-HTTPS schemes are rejected. `Authorization: Bearer` headers are sent **strictly** to `api.github.com` and are **never forwarded** across redirects to `codeload.github.com` or other hosts.
-- **Streaming Cap & Guaranteed Cleanup:** Downloads enforce `-MaxTotalSizeMB` while streaming to `$env:TEMP\ArchiveLens_GitHub_<GUID>.zip` and unconditionally delete the temporary ZIP in `finally` on both success and failure.
+- **Minimal Token Scope:** Prefer fine-grained read-only tokens (`Contents: Read-only` on GitHub; `read_repository` or `read_api` on GitLab/Hamgit) or manage tokens via `gh auth login` / `glab auth login`.
+- **Avoid Shell History Leaks:** Prefer CLI login, environment variables, or `-GitToken` (`[SecureString]`) over `-GitTokenPlaintext` (`-Token`) so tokens are never recorded in `PSReadLine` history or CI logs.
+- **SSRF & Token-Leak Prevention:** Only HTTPS URLs on `github.com`, `gitlab.com`, and `hamgit.ir` are accepted; embedded URL credentials (`user:pass@host`) and non-HTTPS schemes are rejected. `Authorization: Bearer` headers are sent **strictly** to the originating API host (`api.github.com`, `gitlab.com`, or `hamgit.ir`) and are **never forwarded** across cross-host redirects.
+- **Streaming Cap & Guaranteed Cleanup:** Downloads enforce `-MaxTotalSizeMB` while streaming to `$env:TEMP` and unconditionally delete the temporary ZIP in `finally` on both success and failure.
 
 ---
 
@@ -278,22 +299,22 @@ When an archive requires decryption, ArchiveLens resolves credentials in strict 
 
 ---
 
-## Ignore Files (`.archivelensignore`, `-IgnoreFile` & `-UseGitIgnore`)
+## Ignore Files (`.archivelensignore`, `-IgnoreFiles` & `-UseGitIgnore`)
 
-ArchiveLens supports automatic archive-embedded and explicit external exclusion rules modeled after standard `.gitignore` syntax, with zero ambient host-directory side effects.
+ArchiveLens supports automatic source-embedded and explicit external exclusion rules modeled after standard `.gitignore` syntax, with zero ambient host-directory side effects.
 
 ### Discovery & Precedence (Low to High)
 
 Rules are evaluated in strict order using **last-match-wins** semantics, so later layers (and `!` negation rules within them) override earlier layers:
 
-1. **Archive `.gitignore`** *(only when `-UseGitIgnore` is specified)*: Root and nested `.gitignore` files inside the archive or repository (evaluated shallowest-to-deepest; any `.gitignore` inside `.git/` is ignored).
-2. **Archive Root `.archivelensignore`** *(skipped when `-NoIgnoreFile` is specified)*: `.archivelensignore` at the archive/repository root—or inside the single top-level wrapper folder when preserved.
-3. **Explicit `-IgnoreFile` Entries** *(when specified; always applied last even with `-NoIgnoreFile`)*: One or more ignore files evaluated strictly in **left-to-right order**, so later files override earlier ones (including `!` negations).
+1. **Source `.gitignore`** *(only when `-UseGitIgnore` is specified)*: Root and nested `.gitignore` files inside the archive, local folder, or repository (evaluated shallowest-to-deepest; any `.gitignore` inside `.git/` is ignored).
+2. **Source Root `.archivelensignore`** *(skipped when `-NoRootIgnore` is specified)*: `.archivelensignore` at the source root—or inside the single top-level wrapper folder for archives/zipballs when preserved.
+3. **Explicit `-IgnoreFiles` Entries** *(when specified; always applied last even with `-NoRootIgnore`)*: One or more ignore files evaluated strictly in **left-to-right order**, so later files override earlier ones (including `!` negations).
     - Accepts absolute paths (`C:\Rules\base.ignore`), relative paths (`..\shared.ignore`), or file names in the current working directory (`local.ignore`).
-    - Pass **`.`** to explicitly load `.archivelensignore` from the current working directory (e.g., `-IgnoreFile base.ignore, ., override.ignore`, or in CMD `-IgnoreFile "base.ignore,.,override.ignore"`).
+    - Pass **`.`** to explicitly load `.archivelensignore` from the current working directory (e.g., `-IgnoreFiles base.ignore, ., override.ignore`, or in CMD `-IgnoreFiles "base.ignore,.,override.ignore"`).
     - Only files are accepted (`.` is the sole CWD shorthand); passing any other directory path fails fast with an error.
 
-Because `.archivelensignore` and `-IgnoreFile` layers always run after `.gitignore`, **`.archivelensignore` and `-IgnoreFile` rules take priority whenever rules contradict** (for example, `!dist/` or `!important.log` overrides `dist/` or `*.log` from `.gitignore`).
+Because `.archivelensignore` and `-IgnoreFiles` layers always run after `.gitignore`, **`.archivelensignore` and `-IgnoreFiles` rules take priority whenever rules contradict** (for example, `!dist/` or `!important.log` overrides `dist/` or `*.log` from `.gitignore`).
 
 ### Supported `.gitignore` Syntax
 
@@ -307,52 +328,51 @@ Because `.archivelensignore` and `-IgnoreFile` layers always run after `.gitigno
 
 ### Security, OPSEC & Fast `-ListOnly` Behavior
 
-- **Authoritative Security Exclusions:** Default `.git/` exclusion (unless `-IncludeGit`), `-ExcludeSensitive`, and explicit CLI `-ExcludePattern` are evaluated **before** any ignore file. An untrusted archive's `!` negation rule (such as `!.env` or `!.git/config`) can **never** un-exclude sensitive or `.git` files.
-- **Untrusted Input Guard:** Ignore files are capped at `1 MB` and strictly validated as readable text. Oversized or binary archive-embedded ignore files emit a warning and are skipped safely; any missing, directory-targeted, oversized, or binary explicit `-IgnoreFile` fails fast with an error.
-- **Self-Inclusion:** `.archivelensignore` (and `.gitignore`) files inside an archive remain in inventory and are included as text unless excluded by a rule.
-- **Fast `-ListOnly` Mode:** Explicit `-IgnoreFile` entries always apply. For unencrypted `.zip` archives and GitHub zipballs, archive-embedded ignore files are read directly from the open `ZipArchive` stream in memory without disk extraction. For 7-Zip formats (and encrypted `.zip` archives routed through 7-Zip), fast `-ListOnly` remains zero-extraction and emits a warning if archive-embedded ignore files are detected—pass `-DeepScan` to evaluate them.
+- **Authoritative Security Exclusions:** Default `.git/` exclusion/pruning (unless `-IncludeGit`), `-ExcludeSensitive`, and explicit CLI `-ExcludePattern` are evaluated **before** any ignore file. An untrusted source's `!` negation rule (such as `!.env` or `!.git/config`) can **never** un-exclude sensitive or `.git` files.
+- **Untrusted Input Guard:** Ignore files are capped at `1 MB` and strictly validated as readable text. Oversized or binary source-embedded ignore files emit a warning and are skipped safely; any missing, directory-targeted, oversized, or binary explicit `-IgnoreFiles` entry fails fast with an error.
+- **Self-Inclusion:** `.archivelensignore` (and `.gitignore`) files inside a source remain in inventory and are included as text unless excluded by a rule.
+- **Fast `-List
 
 ---
 
 ## Parameters
 
-| Parameter                   | Type           | Default                          | Description                                                                                                                                                                 |
-|:----------------------------|:---------------|:---------------------------------|:----------------------------------------------------------------------------------------------------------------------------------------------------------------------------|
-| `-ArchivePath`              | `string`       | *(Prompted)*                     | Local archive path (`.zip`, `.rar`, `.7z`, `.tar`, `.gz`, `.tgz`, `.bz2`, `.xz`, `.zst`) or GitHub repository URL (`https://github.com/owner/repo[/tree/ref]`).             |
-| `-OutputPath`               | `string`       | `<BaseName>` or `<owner>-<repo>` | Destination path (`.txt` or `.json`). Ending with `.json` auto-enables JSON mode. Accepts `-` or `$null` as a `-Stdout` alias.                                              |
-| `-AsJson`                   | `switch`       | `$false`                         | Emits structured UTF-8 (no BOM) JSON (`schemaVersion` `"1.2.0"` local / `"1.3.0"` GitHub) instead of the text report. Defaults output extension to `.json`.                 |
-| `-Stdout`                   | `switch`       | `$false`                         | Streams the report (text, JSON, or `-ListOnly`) directly to `stdout` without writing a file to disk.                                                                        |
-| `-SevenZipPath`             | `string`       | Auto-detected                    | Explicit path to `7z.exe` for non-ZIP formats and encrypted `.zip` archives.                                                                                                |
-| `-Password`                 | `SecureString` | *(None)*                         | Secure password for encrypted `.zip`, `.rar`, and `.7z` archives (highest precedence; overrides `-PasswordPlaintext` and `ARCHIVELENS_PASSWORD`).                           |
-| `-PasswordPlaintext`        | `string`       | *(None)*                         | Plaintext password convenience parameter (alias: `-Pass`) for headless scripts and CMD. Prefer `-Password` or `ARCHIVELENS_PASSWORD` where possible.                        |
-| `-GitHubToken`              | `SecureString` | *(None)*                         | Secure GitHub PAT for private repositories or higher API rate limits (Tier 1 precedence).                                                                                   |
-| `-GitHubTokenPlaintext`     | `string`       | *(None)*                         | Plaintext GitHub PAT convenience parameter (alias: `-GHToken`) for headless scripts and CMD. Prefer `-GitHubToken`, `GITHUB_TOKEN`, `GH_TOKEN`, or `gh`.                    |
-| `-KeepRepoRootFolder`       | `switch`       | `$false`                         | Preserves GitHub's auto-generated `owner-repo-<commit>/` wrapper folder instead of stripping it by default.                                                                 |
-| `-IncludeGit`               | `switch`       | `$false`                         | Includes files inside `.git/` directories (excluded by default).                                                                                                            |
-| `-ExcludeSensitive`         | `switch`       | `$false`                         | Excludes common credential files (`.env*`, `*.pem`, `*.key`, `id_rsa*`, `*.pfx`, `*.kdbx`, etc.). Authoritative over ignore files.                                          |
-| `-ExcludePattern`           | `string[]`     | `@()`                            | Wildcard patterns (e.g., `'*.min.js'`, `'node_modules/*'`) to exclude.                                                                                                      |
-| `-IgnoreFile`               | `string[]`     | `@()`                            | One or more ordered `.gitignore`-syntax ignore file paths (last-match-wins). Pass `'.'` for `<CWD>\.archivelensignore`. Fails fast on missing, directory, or invalid paths. |
-| `-UseGitIgnore`             | `switch`       | `$false`                         | Opt-in switch to also honor `.gitignore` files inside the archive or repository (overridden by `.archivelensignore` and `-IgnoreFile`).                                     |
-| `-NoIgnoreFile`             | `switch`       | `$false`                         | Audit escape hatch disabling automatic discovery of archive-embedded `.archivelensignore` files.                                                                            |
-| `-CaseSensitiveIgnore`      | `switch`       | `$false`                         | Enables case-sensitive matching for ignore rules (case-insensitive by default).                                                                                             |
-| `-MaxFileSizeMB`            | `int`          | `10`                             | Maximum size (MB) for an individual file to be decoded as text (`1`–`500`).                                                                                                 |
-| `-MaxTotalSizeMB`           | `int`          | `250`                            | Maximum cumulative download and uncompressed archive size (MB) allowed (`1`–`10000`).                                                                                       |
-| `-MaxEntryCount`            | `int`          | `10000`                          | Maximum archive entries allowed before aborting extraction (`1`–`500000`).                                                                                                  |
-| `-FallbackEncodingCodePage` | `int`          | `1252`                           | Fallback code page when strict UTF-8 fails (e.g., `1256` for Persian/Arabic; `0` to disable).                                                                               |
-| `-ListOnly`                 | `switch`       | `$false`                         | Scans archive without extracting file contents (prints Sections A, B, C, E to console or `-Stdout` in text mode, or emits JSON without `"files"` to stdout).                |
-| `-DeepScan`                 | `switch`       | `$false`                         | Modifies `-ListOnly` to perform a temporary extraction for precise, byte-level file classification (and decoded token estimation with `-EstimateTokens`).                   |
-| `-SaveReport`               | `switch`       | `$false`                         | When used with `-ListOnly`, writes the inventory report (text or JSON) to `-OutputPath`.                                                                                    |
-| `-EstimateTokens`           | `switch`       | `$false`                         | Adds approximate per-file, content, and full-report LLM token estimates to Text/JSON reports and `-PassThru` objects.                                                       |
-| `-TokenizerModel`           | `string`       | `heuristic`                      | Calibration profile for `-EstimateTokens`: `heuristic`, `cl100k_base`, `o200k_base`, or `claude`. Fast heuristic profiles, not exact BPE vocabularies.                      |
-| `-NoInteractive`            | `switch`       | `$false`                         | Disables interactive `Read-Host` prompts (missing `-ArchivePath`, encrypted archive passwords, and GitHub PAT fallback).                                                    |
-| `-PassThru`                 | `switch`       | `$false`                         | Emits a `PSCustomObject` with run counts, GitHub source metadata, encryption flags, timestamps, output format, optional token metrics, status, and exit code.               |
-| `-Force`                    | `switch`       | `$false`                         | Overwrites `-OutputPath` if the file already exists.                                                                                                                        |
+| Parameter                   | Type           | Default                               | Description                                                                                                                                                                         |
+|:----------------------------|:---------------|:--------------------------------------|:------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------|
+| `-ArchivePath`              | `string`       | *(Prompted)*                          | Local archive path (`.zip`, `.rar`, `.7z`, `.tar`, `.gz`, `.tgz`, `.bz2`, `.xz`, `.zst`), local folder path, or GitHub/GitLab/Hamgit URL (alias: `-Path`).                          |
+| `-OutputPath`               | `string`       | `<BaseName>`, `<Folder>`, or `<Repo>` | Destination path (`.txt` or `.json`). Ending with `.json` auto-enables JSON mode. Accepts `-` or `$null` as a `-Stdout` alias.                                                      |
+| `-AsJson`                   | `switch`       | `$false`                              | Emits structured UTF-8 (no BOM) JSON (`schemaVersion` `"1.2.0"` local / `"1.3.0"` remote Git) instead of the text report. Defaults output extension to `.json`.                     |
+| `-Stdout`                   | `switch`       | `$false`                              | Streams the report (text, JSON, or `-ListOnly`) directly to `stdout` without writing a file to disk.                                                                                |
+| `-SevenZipPath`             | `string`       | Auto-detected                         | Explicit path to `7z.exe` for non-ZIP formats and encrypted `.zip` archives.                                                                                                        |
+| `-Password`                 | `SecureString` | *(None)*                              | Secure password for encrypted `.zip`, `.rar`, and `.7z` archives (highest precedence; overrides `-PasswordPlaintext` and `ARCHIVELENS_PASSWORD`).                                   |
+| `-PasswordPlaintext`        | `string`       | *(None)*                              | Plaintext password convenience parameter (alias: `-Pass`) for headless scripts and CMD. Prefer `-Password` or `ARCHIVELENS_PASSWORD` where possible.                                |
+| `-GitToken`                 | `SecureString` | *(None)*                              | Secure Personal Access Token for private GitHub, GitLab, or Hamgit repositories (aliases: `-GitHubToken`, `-GitLabToken`; Tier 1 precedence).                                       |
+| `-GitTokenPlaintext`        | `string`       | *(None)*                              | Plaintext PAT convenience parameter (aliases: `-Token`, `-GHToken`, `-GLToken`, `-GitHubTokenPlaintext`, `-GitLabTokenPlaintext`). Prefer `-GitToken`, env vars, or `gh`/`glab`.    |
+| `-KeepRepoRootFolder`       | `switch`       | `$false`                              | Preserves the auto-generated top-level wrapper folder in remote Git zipballs instead of stripping it by default.                                                                    |
+| `-IncludeGit`               | `switch`       | `$false`                              | Includes files inside `.git/` directories (excluded/pruned by default).                                                                                                             |
+| `-ExcludeSensitive`         | `switch`       | `$false`                              | Excludes common credential files (`.env*`, `*.pem`, `*.key`, `id_rsa*`, `*.pfx`, `*.kdbx`, etc.). Authoritative over ignore files.                                                  |
+| `-ExcludePattern`           | `string[]`     | `@()`                                 | Wildcard patterns (e.g., `'*.min.js'`, `'node_modules/*'`, `'dist\*'`) to exclude.                                                                                                  |
+| `-IgnoreFiles`              | `string[]`     | `@()`                                 | One or more ordered `.gitignore`-syntax ignore file paths (last-match-wins). Pass `'.'` for `<CWD>\.archivelensignore`. Fails fast on missing, directory, or invalid paths.         |
+| `-UseGitIgnore`             | `switch`       | `$false`                              \vert{} Opt-in switch to also honor `.gitignore` files inside the archive, folder, or repository (overridden by `.archivelensignore` and `-IgnoreFiles`).                                   \vert{} \vert{} `-NoRootIgnore`             \vert{} `switch`       \vert{} `$false`                              | Audit escape hatch disabling automatic discovery of source-root `.archivelensignore` files only (does not disable `-UseGitIgnore` or explicit `-IgnoreFiles`).                      |
+| `-CaseSensitiveIgnore`      | `switch`       | `$false`                              | Enables case-sensitive matching for ignore rules (case-insensitive by default).                                                                                                     |
+| `-MaxFileSizeMB`            | `int`          | `10`                                  | Maximum size (MB) for an individual file to be decoded as text (`1`–`500`).                                                                                                         |
+| `-MaxTotalSizeMB`           | `int`          | `250`                                 | Maximum cumulative download, uncompressed archive, or folder size (MB) allowed (`1`–`10000`).                                                                                       |
+| `-MaxEntryCount`            | `int`          | `10000`                               | Maximum entries allowed before aborting extraction or directory scan (`1`–`500000`).                                                                                                |
+| `-FallbackEncodingCodePage` | `int`          | `1252`                                | Fallback code page when strict UTF-8 fails (e.g., `1256` for Persian/Arabic; `0` to disable).                                                                                       |
+| `-ListOnly`                 | `switch`       | `$false`                              | Scans source without extracting file contents (prints Sections A, B, C, E to console or `-Stdout` in text mode, or emits JSON without `"files"` to stdout).                         |
+| `-DeepScan`                 | `switch`       | `$false`                              | Modifies `-ListOnly` to perform precise, byte-level file classification (and decoded token estimation with `-EstimateTokens`).                                                      |
+| `-SaveReport`               | `switch`       | `$false`                              | When used with `-ListOnly`, writes the inventory report (text or JSON) to `-OutputPath`.                                                                                            |
+| `-EstimateTokens`           | `switch`       | `$false`                              | Adds approximate per-file, content, and full-report LLM token estimates to Text/JSON reports and `-PassThru` objects.                                                               |
+| `-TokenizerModel`           | `string`       | `heuristic`                           | Calibration profile for `-EstimateTokens`: `heuristic`, `cl100k_base`, `o200k_base`, or `claude`. Fast heuristic profiles, not exact BPE vocabularies.                              |
+| `-NoInteractive`            | `switch`       | `$false`                              | Disables interactive `Read-Host` prompts (missing path, encrypted archive passwords, and remote Git PAT fallback).                                                                  |
+| `-PassThru`                 | `switch`       | `$false`                              | Emits a `PSCustomObject` with run counts, remote source metadata (`SourceProvider`, `SourceRepository`, `SourceUrl`, `SourceRef`), encryption flags, format, tokens, and exit code. |
+| `-Force`                    | `switch`       | `$false`                              | Overwrites `-OutputPath` if the file already exists.                                                                                                                                |
 
 > **Note on Token Estimates:** `-TokenizerModel` selects fast, deterministic **heuristic calibration profiles**—not
 > exact BPE vocabularies (`tiktoken` / SentencePiece). Estimates account for ASCII prose vs. code punctuation/identifier
 > density and higher token densities in non-Latin scripts (Persian/Arabic, CJK, Cyrillic, emoji). When `-EstimateTokens`
 > is combined with fast `-ListOnly` (without `-DeepScan`), per-file counts are approximated from `SizeBytes` without
-> extracting to disk; add `-DeepScan` for decoded content estimates without embedding file bodies.
+> reading file bodies; add `-DeepScan` for decoded content estimates without embedding file bodies.
 
 ---
 
@@ -361,7 +381,7 @@ Because `.archivelensignore` and `-IgnoreFile` layers always run after `.gitigno
 ### Text Report Format (Default)
 
 Every generated text report is encoded in **UTF-8 (no BOM)** with normalized LF (`\n`) line endings and contains five sections:
-1. **Section A — Report Header and Summary:** Archive metadata (or `Source Repository`, `Source URL`, and optional `Git Ref` for GitHub URLs), optional `Encryption` status line, UTC timestamps, file counts, total bytes scanned, and overall status. When `-EstimateTokens` is active, also includes `Tokenizer Profile`, `Estimated Tokens (Content)`, and `Estimated Tokens (Report)`.
+1. **Section A — Report Header and Summary:** Source metadata (`Input Archive` for local archives, `Input Directory` for local folders, or `Source Provider`, `Source Repository`, `Source URL`, and optional `Git Ref` for GitHub/GitLab/Hamgit URLs), optional `Encryption` status line, UTC timestamps, file counts, total bytes scanned, and overall status. When `-EstimateTokens` is active, also includes `Tokenizer Profile`, `Estimated Tokens (Content)`, and `Estimated Tokens (Report)`.
 2. **Section B — Complete File Inventory:** Deterministically sorted table of every file (`[Text]`, `[Skipped]`, `[Excluded]`, or `[Failed]`), byte size, optional `Tokens` column (`~<N>` for text files, `-` for non-text when `-EstimateTokens` is active), detected encoding, and classification reason.
 3. **Section C — Skipped, Excluded, and Failed Files:** Focused diagnostic list of all non-included files.
 4. **Section D — Readable File Contents:** Verbatim text contents enclosed between `BEGIN FILE: <path>` and `END FILE: <path>` delimiters (showing `Metadata: Size= <X> bytes | Tokens= ~<Y> | Encoding= <Z>` when `-EstimateTokens` is active).
@@ -369,24 +389,24 @@ Every generated text report is encoded in **UTF-8 (no BOM)** with normalized LF 
 
 ### Structured JSON Format (`-AsJson`)
 
-When `-AsJson` is specified or `-OutputPath` ends with `.json`, ArchiveLens emits deterministic, indented **UTF-8 (no BOM)** JSON (`schemaVersion` `"1.2.0"` for local archives; `"1.3.0"` with a `"source"` metadata object for GitHub repositories):
+When `-AsJson` is specified or `-OutputPath` ends with `.json`, ArchiveLens emits deterministic, indented **UTF-8 (no BOM)** JSON (`schemaVersion` `"1.2.0"` for local archives/directories; `"1.3.0"` with a `"source"` metadata object for GitHub, GitLab, and Hamgit repositories):
 
 ```json
 {
   "schemaVersion": "1.3.0",
   "product": "ArchiveLens",
-  "version": "0.9.0",
-  "archivePath": "[https://github.com/owner/repo/tree/main](https://github.com/owner/repo/tree/main)",
+  "version": "0.10.0",
+  "archivePath": "https://hamgit.ir/group/subgroup/service/-/tree/main",
   "archiveFormat": "ZIP",
   "isEncrypted": false,
   "source": {
-    "provider": "github",
-    "repository": "owner/repo",
-    "url": "[https://github.com/owner/repo/tree/main](https://github.com/owner/repo/tree/main)",
+    "provider": "hamgit",
+    "repository": "group/subgroup/service",
+    "url": "https://hamgit.ir/group/subgroup/service/-/tree/main",
     "ref": "main"
   },
-  "startTimeUtc": "2026-12-25T20:45:00.000Z",
-  "endTimeUtc": "2026-12-25T20:45:01.250Z",
+  "startTimeUtc": "2026-12-26T08:30:00.000Z",
+  "endTimeUtc": "2026-12-26T08:30:01.250Z",
   "summary": {
     "totalDiscovered": 10,
     "included": 8,
@@ -427,11 +447,11 @@ When `-ListOnly` is combined with `-AsJson` (or a `.json` target), the `"files"`
 
 ### Exit Codes
 
-| Exit Code | Meaning                                                                                                                                            |
-|:----------|:---------------------------------------------------------------------------------------------------------------------------------------------------|
-| `0`       | **Success:** Archive or repository extracted and all candidate text files decoded cleanly.                                                         |
-| `1`       | **Fatal Error:** Missing archive, GitHub HTTP/auth/rate-limit error, incorrect password, unsupported format, safety limit, Zip-Slip, or I/O error. |
-| `2`       | **Partial Success:** Report generated, but one or more files failed text decoding (`FailedCount > 0`).                                             |
+| Exit Code | Meaning                                                                                                                                                     |
+|:----------|:------------------------------------------------------------------------------------------------------------------------------------------------------------|
+| `0`       | **Success:** Archive, folder, or repository scanned and all candidate text files decoded cleanly.                                                           |
+| `1`       | **Fatal Error:** Missing path, remote Git HTTP/auth/rate-limit error, incorrect password, unsupported format, safety limit, Zip-Slip, or I/O error.         |
+| `2`       | **Partial Success:** Report generated, but one or more files failed text decoding (`FailedCount > 0`).                                                      |
 
 ---
 

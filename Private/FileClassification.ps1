@@ -92,10 +92,15 @@
         {
             return 'WebAssembly binary signature'
         }
-        # BZip2 (.bz2): 42 5A 68 ('BZh' followed by block size digit '1'..'9')
-        if ($Bytes[0] -eq 0x42 -and $Bytes[1] -eq 0x5A -and $Bytes[2] -eq 0x68 -and $Bytes[3] -ge 0x31 -and $Bytes[3] -le 0x39)
+        # BZip2 (.bz2): 'BZh' + block size '1'..'9' + block magic (31 41 59 26) or empty-stream magic (17 72 45 38)
+        if ($len -ge 8 -and $Bytes[0] -eq 0x42 -and $Bytes[1] -eq 0x5A -and $Bytes[2] -eq 0x68 -and $Bytes[3] -ge 0x31 -and $Bytes[3] -le 0x39)
         {
-            return 'BZip2 compressed signature'
+            $isBz2Block = ($Bytes[4] -eq 0x31 -and $Bytes[5] -eq 0x41 -and $Bytes[6] -eq 0x59 -and $Bytes[7] -eq 0x26)
+            $isBz2Empty = ($Bytes[4] -eq 0x17 -and $Bytes[5] -eq 0x72 -and $Bytes[6] -eq 0x45 -and $Bytes[7] -eq 0x38)
+            if ($isBz2Block -or $isBz2Empty)
+            {
+                return 'BZip2 compressed signature'
+            }
         }
     }
 
@@ -123,12 +128,19 @@
         }
     }
 
-    if ($len -ge 262)
+    if ($len -ge 512)
     {
-        # POSIX TAR header ('ustar' at byte offset 257..261)
-        if ($Bytes[257] -eq 0x75 -and $Bytes[258] -eq 0x73 -and $Bytes[259] -eq 0x74 -and $Bytes[260] -eq 0x61 -and $Bytes[261] -eq 0x72)
+        # POSIX/GNU TAR header ('ustar\0' or 'ustar ' at offset 257..262 with NUL-padded header fields)
+        if ($Bytes[257] -eq 0x75 -and $Bytes[258] -eq 0x73 -and $Bytes[259] -eq 0x74 -and $Bytes[260] -eq 0x61 -and $Bytes[261] -eq 0x72 -and
+                ($Bytes[262] -eq 0x00 -or $Bytes[262] -eq 0x20))
         {
-            return 'POSIX TAR archive signature'
+            for ($i = 0; $i -lt 257; $i++)
+            {
+                if ($Bytes[$i] -eq 0x00)
+                {
+                    return 'POSIX TAR archive signature'
+                }
+            }
         }
     }
 
@@ -322,7 +334,8 @@ function Get-FileMetadataExclusion
             {
                 continue
             }
-            if ($RelativePath -like $pattern -or $FileName -like $pattern)
+            $normalizedPattern = $pattern.Replace('\', '/')
+            if ($RelativePath -like $normalizedPattern -or $FileName -like $normalizedPattern)
             {
                 return @{
                     Status = 'Excluded'
@@ -332,7 +345,7 @@ function Get-FileMetadataExclusion
         }
     }
 
-    # 4. Check .archivelensignore / .gitignore / -IgnoreFile rules
+    # 4. Check .archivelensignore / .gitignore / -IgnoreFiles rules
     if ($null -ne $IgnoreRuleSet)
     {
         $ignoreDecision = Test-ArchiveLensIgnoreMatch -IgnoreRuleSet $IgnoreRuleSet -RelativePath $RelativePath

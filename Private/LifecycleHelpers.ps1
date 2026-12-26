@@ -201,6 +201,17 @@ function Remove-ArchiveLensSharedCliAndPath
                     Write-Host "Removed '$CliBinDirectory' from User PATH." -ForegroundColor Green
                 }
             }
+
+            if (-not [string]::IsNullOrWhiteSpace($env:PATH))
+            {
+                $sessionEntries = @(
+                    $env:PATH -split ';' | Where-Object {
+                        -not [string]::IsNullOrWhiteSpace($_) -and
+                        -not [string]::Equals((Get-ArchiveLensNormalizedPathEntry -Entry $_), $normTarget, [System.StringComparison]::OrdinalIgnoreCase)
+                    }
+                )
+                $env:PATH = $sessionEntries -join ';'
+            }
         }
     }
 }

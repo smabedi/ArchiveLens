@@ -30,10 +30,10 @@
         return $true
     }
 
-    # Route scheme-less github.com shorthand (including embedded-credential attempts) unless an actual local file exists
+    # Route scheme-less github.com shorthand (including embedded-credential attempts) unless a literal local file or folder exists
     if ($trimmed -match '^(?i)(?:[^\\/\s]+@)?(?:www\.)?github\.com/')
     {
-        if (Test-Path -LiteralPath $trimmed -PathType Leaf)
+        if (Test-Path -LiteralPath $trimmed)
         {
             return $false
         }
@@ -106,7 +106,7 @@ function ConvertFrom-GitHubRepositoryUrl
     if ($hostLower -ne 'github.com' -and $hostLower -ne 'www.github.com')
     {
         throw [System.Security.SecurityException]::new(
-            "Security violation: Remote URLs are restricted strictly to github.com (received host '$($uri.Host)'). ArchiveLens will not connect or send credentials to non-GitHub hosts."
+            "Security violation: Remote URLs are restricted strictly to github.com, gitlab.com, and hamgit.ir (received host '$($uri.Host)'). ArchiveLens will not connect or send credentials to untrusted hosts."
         )
     }
 
@@ -211,13 +211,17 @@ function ConvertFrom-GitHubRepositoryUrl
     }
 
     return @{
-        Provider      = 'github'
-        Owner         = $owner
-        Repo          = $repo
-        Repository    = $repository
-        Ref           = $gitRef
-        NormalizedUrl = $normalizedUrl
-        ApiZipballUrl = $apiZipballUrl
+        Provider            = 'github'
+        ProviderDisplayName = 'GitHub'
+        ApiHost             = 'api.github.com'
+        TempPrefix          = 'ArchiveLens_GitHub_'
+        Owner               = $owner
+        Repo                = $repo
+        Repository          = $repository
+        DefaultFileStem     = "$owner-$repo"
+        Ref                 = $gitRef
+        NormalizedUrl       = $normalizedUrl
+        ApiZipballUrl       = $apiZipballUrl
     }
 }
 
@@ -437,8 +441,8 @@ function New-GitHubDownloadException
 
     $authLabel = switch ($AuthSource)
     {
-        'ParameterSecure'    { '-GitHubToken' }
-        'ParameterPlaintext' { '-GitHubTokenPlaintext' }
+        'ParameterSecure'    { '-GitToken (-GitHubToken)' }
+        'ParameterPlaintext' { '-GitTokenPlaintext (-GitHubTokenPlaintext)' }
         'Environment'        { if (-not [string]::IsNullOrWhiteSpace($EnvironmentVariable)) { "`$env:$EnvironmentVariable" } else { 'environment variable' } }
         'GitHubCli'          { 'GitHub CLI (gh auth token)' }
         'Interactive'        { 'the interactively supplied token' }
@@ -470,7 +474,7 @@ function New-GitHubDownloadException
 
                 $authHint = if ($AuthSource -eq 'None')
                 {
-                    ' Authenticate with GitHub CLI (gh auth login), $env:GITHUB_TOKEN, or -GitHubToken to raise your hourly limit from 60 to 5,000 requests.'
+                    ' Authenticate with GitHub CLI (gh auth login), $env:GITHUB_TOKEN, or -GitToken (-GitHubToken) to raise your hourly limit from 60 to 5,000 requests.'
                 }
                 else
                 {
@@ -497,7 +501,7 @@ function New-GitHubDownloadException
             $reason = 'NotFound'
             if ($AuthSource -eq 'None')
             {
-                $msg = "GitHub repository $repoLabel was not found (HTTP 404). If this is a private repository, authenticate via -GitHubToken, -GitHubTokenPlaintext (-GHToken), `$env:GITHUB_TOKEN, `$env:GH_TOKEN, or GitHub CLI (gh auth login)."
+                $msg = "GitHub repository $repoLabel was not found (HTTP 404). If this is a private repository, authenticate via -GitToken (-GitHubToken), -GitTokenPlaintext (-Token / -GHToken), `$env:GITHUB_TOKEN, `$env:GH_TOKEN, or GitHub CLI (gh auth login)."
             }
             else
             {
@@ -605,12 +609,13 @@ function Invoke-GitHubZipballHttpDownload
         }
 
         [System.Net.HttpWebResponse]$response = $null
+        [System.Uri]$redirectUri = $null
         try
         {
             $response = [System.Net.HttpWebResponse]$request.GetResponse()
             $statusCode = [int]$response.StatusCode
 
-            # 2. Follow validated GitHub redirects without forwarding Authorization headers
+            # 2. Follow validated GitHub redirects without leaking Authorization headers off api.github.com
             if ($statusCode -in @(301, 302, 303, 307, 308))
             {
                 $locationHeader = $response.Headers['Location']
@@ -627,81 +632,83 @@ function Invoke-GitHubZipballHttpDownload
                     )
                 }
 
-                Write-Verbose "Following GitHub zipball redirect to host '$($nextUri.Host)' (Authorization header withheld)."
-                $currentUri = $nextUri
-                continue
+                $nextIsApiHost = [string]::Equals($nextUri.Host, 'api.github.com', [System.StringComparison]::OrdinalIgnoreCase)
+                $authNote = if ($nextIsApiHost) { 'target remains api.github.com' } else { 'Authorization header withheld' }
+                Write-Verbose "Following GitHub zipball redirect to host '$($nextUri.Host)' ($authNote)."
+                $redirectUri = $nextUri
             }
-
-            if ($statusCode -ne 200)
+            elseif ($statusCode -ne 200)
             {
                 throw (New-GitHubDownloadException -RepoInfo $RepoInfo -StatusCode $statusCode -AuthSource $AuthSource -EnvironmentVariable $EnvironmentVariable)
             }
-
-            # 3. Enforce Content-Length pre-check and streaming download byte cap
-            if ($response.ContentLength -gt 0L -and $response.ContentLength -gt $MaxDownloadBytes)
+            else
             {
-                $limitMB = [Math]::Round($MaxDownloadBytes / 1MB, 2)
-                $actualMB = [Math]::Round($response.ContentLength / 1MB, 2)
-                throw [System.InvalidOperationException]::new(
-                    "GitHub repository archive size ($actualMB MB) exceeds the configured safety limit of $limitMB MB (-MaxTotalSizeMB)."
-                )
-            }
-
-            $respStream = $null
-            $fileStream = $null
-            [long]$totalDownloaded = 0L
-            try
-            {
-                $respStream = $response.GetResponseStream()
-                $fileStream = [System.IO.File]::Open($DestinationPath, [System.IO.FileMode]::Create, [System.IO.FileAccess]::Write, [System.IO.FileShare]::None)
-                $buffer = New-Object byte[] 65536
-
-                while (($bytesRead = $respStream.Read($buffer, 0, $buffer.Length)) -gt 0)
+                # 3. Enforce Content-Length pre-check and streaming download byte cap
+                if ($response.ContentLength -gt 0L -and $response.ContentLength -gt $MaxDownloadBytes)
                 {
-                    $totalDownloaded += $bytesRead
-                    if ($totalDownloaded -gt $MaxDownloadBytes)
+                    $limitMB = [Math]::Round($MaxDownloadBytes / 1MB, 2)
+                    $actualMB = [Math]::Round($response.ContentLength / 1MB, 2)
+                    throw [System.InvalidOperationException]::new(
+                        "GitHub repository archive size ($actualMB MB) exceeds the configured safety limit of $limitMB MB (-MaxTotalSizeMB)."
+                    )
+                }
+
+                $respStream = $null
+                $fileStream = $null
+                [long]$totalDownloaded = 0L
+                try
+                {
+                    $respStream = $response.GetResponseStream()
+                    $fileStream = [System.IO.File]::Open($DestinationPath, [System.IO.FileMode]::Create, [System.IO.FileAccess]::Write, [System.IO.FileShare]::None)
+                    $buffer = New-Object byte[] 65536
+
+                    while (($bytesRead = $respStream.Read($buffer, 0, $buffer.Length)) -gt 0)
                     {
-                        $limitMB = [Math]::Round($MaxDownloadBytes / 1MB, 2)
-                        throw [System.InvalidOperationException]::new(
-                            "GitHub repository download exceeded the configured safety limit of $limitMB MB (-MaxTotalSizeMB). Download aborted."
-                        )
+                        $totalDownloaded += $bytesRead
+                        if ($totalDownloaded -gt $MaxDownloadBytes)
+                        {
+                            $limitMB = [Math]::Round($MaxDownloadBytes / 1MB, 2)
+                            throw [System.InvalidOperationException]::new(
+                                "GitHub repository download exceeded the configured safety limit of $limitMB MB (-MaxTotalSizeMB). Download aborted."
+                            )
+                        }
+                        $fileStream.Write($buffer, 0, $bytesRead)
                     }
-                    $fileStream.Write($buffer, 0, $bytesRead)
                 }
-            }
-            catch
-            {
-                if ($null -ne $fileStream)
+                catch
                 {
-                    $fileStream.Dispose()
-                    $fileStream = $null
+                    if ($null -ne $fileStream)
+                    {
+                        $fileStream.Dispose()
+                        $fileStream = $null
+                    }
+                    if (Test-Path -LiteralPath $DestinationPath -PathType Leaf)
+                    {
+                        Remove-Item -LiteralPath $DestinationPath -Force -ErrorAction SilentlyContinue
+                    }
+                    throw
                 }
-                if (Test-Path -LiteralPath $DestinationPath -PathType Leaf)
+                finally
                 {
-                    Remove-Item -LiteralPath $DestinationPath -Force -ErrorAction SilentlyContinue
+                    if ($null -ne $fileStream) { $fileStream.Dispose() }
+                    if ($null -ne $respStream) { $respStream.Dispose() }
                 }
-                throw
-            }
-            finally
-            {
-                if ($null -ne $fileStream) { $fileStream.Dispose() }
-                if ($null -ne $respStream) { $respStream.Dispose() }
-            }
 
-            if ($totalDownloaded -le 0L)
-            {
-                if (Test-Path -LiteralPath $DestinationPath -PathType Leaf)
+                if ($totalDownloaded -le 0L)
                 {
-                    Remove-Item -LiteralPath $DestinationPath -Force -ErrorAction SilentlyContinue
+                    if (Test-Path -LiteralPath $DestinationPath -PathType Leaf)
+                    {
+                        Remove-Item -LiteralPath $DestinationPath -Force -ErrorAction SilentlyContinue
+                    }
+                    throw [System.IO.InvalidDataException]::new(
+                        "GitHub returned an empty archive payload for repository '$($RepoInfo.Repository)'."
+                    )
                 }
-                throw [System.IO.InvalidDataException]::new(
-                    "GitHub returned an empty archive payload for repository '$($RepoInfo.Repository)'."
-                )
-            }
 
-            return @{
-                FilePath        = $DestinationPath
-                BytesDownloaded = $totalDownloaded
+                return @{
+                    FilePath        = $DestinationPath
+                    BytesDownloaded = $totalDownloaded
+                }
             }
         }
         catch [System.Net.WebException]
@@ -713,68 +720,96 @@ function Invoke-GitHubZipballHttpDownload
                 try
                 {
                     $errStatus = [int]$errResp.StatusCode
-                    $rlRemaining = $errResp.Headers['X-RateLimit-Remaining']
-                    $rlReset = $errResp.Headers['X-RateLimit-Reset']
-                    $retryAfter = $errResp.Headers['Retry-After']
-                    $bodySnippet = $null
 
-                    try
+                    # Handle HTTP 308 (and any throwing 3xx) on Windows PowerShell 5.1 / .NET Framework
+                    if ($errStatus -in @(301, 302, 303, 307, 308))
                     {
-                        $errStream = $errResp.GetResponseStream()
-                        if ($null -ne $errStream)
+                        $locationHeader = $errResp.Headers['Location']
+                        if ([string]::IsNullOrWhiteSpace($locationHeader))
                         {
-                            $reader = [System.IO.StreamReader]::new($errStream, [System.Text.Encoding]::UTF8)
-                            try
+                            throw (New-GitHubDownloadException -RepoInfo $RepoInfo -StatusCode $errStatus -AuthSource $AuthSource -EnvironmentVariable $EnvironmentVariable -DetailMessage 'Redirect response omitted Location header.')
+                        }
+
+                        $nextUri = [System.Uri]::new($currentUri, $locationHeader)
+                        if (-not (Test-GitHubDownloadHostAllowed -Uri $nextUri))
+                        {
+                            throw [System.Security.SecurityException]::new(
+                                "Security violation: GitHub redirect targeted disallowed host '$($nextUri.Host)'."
+                            )
+                        }
+
+                        $nextIsApiHost = [string]::Equals($nextUri.Host, 'api.github.com', [System.StringComparison]::OrdinalIgnoreCase)
+                        $authNote = if ($nextIsApiHost) { 'target remains api.github.com' } else { 'Authorization header withheld' }
+                        Write-Verbose "Following GitHub zipball redirect (HTTP $errStatus) to host '$($nextUri.Host)' ($authNote)."
+                        $redirectUri = $nextUri
+                    }
+                    else
+                    {
+                        $rlRemaining = $errResp.Headers['X-RateLimit-Remaining']
+                        $rlReset = $errResp.Headers['X-RateLimit-Reset']
+                        $retryAfter = $errResp.Headers['Retry-After']
+                        $bodySnippet = $null
+
+                        try
+                        {
+                            $errStream = $errResp.GetResponseStream()
+                            if ($null -ne $errStream)
                             {
-                                $buf = New-Object char[] 1024
-                                $readLen = $reader.Read($buf, 0, $buf.Length)
-                                if ($readLen -gt 0)
+                                $reader = [System.IO.StreamReader]::new($errStream, [System.Text.Encoding]::UTF8)
+                                try
                                 {
-                                    $bodySnippet = [string]::new($buf, 0, $readLen)
+                                    $buf = New-Object char[] 1024
+                                    $readLen = $reader.Read($buf, 0, $buf.Length)
+                                    if ($readLen -gt 0)
+                                    {
+                                        $bodySnippet = [string]::new($buf, 0, $readLen)
+                                    }
+                                }
+                                finally
+                                {
+                                    $reader.Dispose()
                                 }
                             }
-                            finally
-                            {
-                                $reader.Dispose()
-                            }
                         }
-                    }
-                    catch
-                    {
-                        # Ignore unreadable error body
-                    }
+                        catch
+                        {
+                            # Ignore unreadable error body
+                        }
 
-                    throw (New-GitHubDownloadException `
-                        -RepoInfo $RepoInfo `
-                        -StatusCode $errStatus `
-                        -AuthSource $AuthSource `
-                        -EnvironmentVariable $EnvironmentVariable `
-                        -RateLimitRemaining $rlRemaining `
-                        -RateLimitReset $rlReset `
-                        -RetryAfter $retryAfter `
-                        -DetailMessage $bodySnippet)
+                        throw (New-GitHubDownloadException `
+                            -RepoInfo $RepoInfo `
+                            -StatusCode $errStatus `
+                            -AuthSource $AuthSource `
+                            -EnvironmentVariable $EnvironmentVariable `
+                            -RateLimitRemaining $rlRemaining `
+                            -RateLimitReset $rlReset `
+                            -RetryAfter $retryAfter `
+                            -DetailMessage $bodySnippet)
+                    }
                 }
                 finally
                 {
                     $errResp.Dispose()
                 }
             }
-
-            $netDetail = if ($webEx.Status -eq [System.Net.WebExceptionStatus]::Timeout)
-            {
-                'The connection or download timed out.'
-            }
             else
             {
-                $webEx.Message
-            }
+                $netDetail = if ($webEx.Status -eq [System.Net.WebExceptionStatus]::Timeout)
+                {
+                    'The connection or download timed out.'
+                }
+                else
+                {
+                    $webEx.Message
+                }
 
-            throw (New-GitHubDownloadException `
-                -RepoInfo $RepoInfo `
-                -StatusCode 0 `
-                -AuthSource $AuthSource `
-                -EnvironmentVariable $EnvironmentVariable `
-                -DetailMessage $netDetail)
+                throw (New-GitHubDownloadException `
+                    -RepoInfo $RepoInfo `
+                    -StatusCode 0 `
+                    -AuthSource $AuthSource `
+                    -EnvironmentVariable $EnvironmentVariable `
+                    -DetailMessage $netDetail)
+            }
         }
         finally
         {
@@ -782,6 +817,12 @@ function Invoke-GitHubZipballHttpDownload
             {
                 $response.Dispose()
             }
+        }
+
+        if ($null -ne $redirectUri)
+        {
+            $currentUri = $redirectUri
+            continue
         }
     }
 

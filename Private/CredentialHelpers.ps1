@@ -315,10 +315,11 @@ function Remove-ArchiveLensSensitiveText
     $scrubbed = [regex]::Replace($scrubbed, '(?<=^|\s)"-p(?!-"(?:\s|$))[^"\r\n]+"', '"-p[REDACTED]"')
     $scrubbed = [regex]::Replace($scrubbed, '(?<=^|\s)-p(?!-(?:\s|$))\S+', '-p[REDACTED]')
 
-    # Scrub Authorization Bearer/token headers, GitHub PAT formats, and signed query tokens
+    # Scrub Authorization/PRIVATE-TOKEN/JOB-TOKEN headers, GitHub/GitLab PAT formats, and signed query tokens
     $scrubbed = [regex]::Replace($scrubbed, '(?i)(Authorization\s*:\s*(?:Bearer|token)\s+)\S+', '$1[REDACTED]')
-    $scrubbed = [regex]::Replace($scrubbed, '\b(?:gh[pousr]_[A-Za-z0-9_]{20,}|github_pat_[A-Za-z0-9_]{20,})\b', '[REDACTED]')
-    $scrubbed = [regex]::Replace($scrubbed, '(?i)([?&](?:token|access_token|sig|signature)=)[^&\s"''<>]+', '$1[REDACTED]')
+    $scrubbed = [regex]::Replace($scrubbed, '(?i)((?:PRIVATE-TOKEN|JOB-TOKEN)\s*:\s*)\S+', '$1[REDACTED]')
+    $scrubbed = [regex]::Replace($scrubbed, '\b(?:gh[pousr]_[A-Za-z0-9_]{20,}|github_pat_[A-Za-z0-9_]{20,}|gl(?:pat|oas|rt|dt|ft|im)-[A-Za-z0-9_-]{15,})\b', '[REDACTED]')
+    $scrubbed = [regex]::Replace($scrubbed, '(?i)([?&](?:token|access_token|private_token|sig|signature)=)[^&\s"''<>]+', '$1[REDACTED]')
     $scrubbed = [regex]::Replace($scrubbed, '(?i)(https?://)[^/@\s]+@', '$1[REDACTED]@')
 
     return $scrubbed

@@ -78,8 +78,9 @@
         [bool]$IsEncrypted = $false,
 
         [Parameter()]
+        [Alias('GitHubSource')]
         [AllowNull()]
-        [hashtable]$GitHubSource = $null
+        [hashtable]$RemoteSource = $null
     )
 
     $invariant = [System.Globalization.CultureInfo]::InvariantCulture
@@ -113,15 +114,16 @@
         exitCode          = $ExitCode
     }
 
+    $estimatedTotalSentinel = -9223372036854775807L
     if ($EstimateTokens)
     {
         $summaryNode['tokenizerModel'] = $TokenizerModel
         $summaryNode['tokenEstimationMethod'] = if ($SizeBasedEstimate) { 'size-based' } else { 'content' }
         $summaryNode['estimatedContentTokens'] = [long]$EstimatedContentTokens
-        $summaryNode['estimatedTotalTokens'] = 0L
+        $summaryNode['estimatedTotalTokens'] = $estimatedTotalSentinel
     }
 
-    $schemaVersion = if ($null -ne $GitHubSource) { '1.3.0' } else { '1.2.0' }
+    $schemaVersion = if ($null -ne $RemoteSource) { '1.3.0' } else { '1.2.0' }
 
     $payload = [ordered]@{
         schemaVersion = $schemaVersion
@@ -132,13 +134,13 @@
         isEncrypted   = $IsEncrypted
     }
 
-    if ($null -ne $GitHubSource)
+    if ($null -ne $RemoteSource)
     {
         $payload['source'] = [ordered]@{
-            provider   = 'github'
-            repository = [string]$GitHubSource.Repository
-            url        = [string]$GitHubSource.NormalizedUrl
-            ref        = $GitHubSource.Ref
+            provider   = [string]$RemoteSource.Provider
+            repository = [string]$RemoteSource.Repository
+            url        = [string]$RemoteSource.NormalizedUrl
+            ref        = $RemoteSource.Ref
         }
     }
 
@@ -175,32 +177,33 @@
 
     if ($EstimateTokens)
     {
-        $baseTotalTokens = Measure-ArchiveLensTokenCount -Text $rawJson -TokenizerModel $TokenizerModel
-        $finalTotalTokens = $baseTotalTokens
-
-        # Update only the first occurrence (guaranteed to be inside the leading summary object)
-        $keyToken = '"estimatedTotalTokens"'
-        $keyIdx = $rawJson.IndexOf($keyToken, [System.StringComparison]::Ordinal)
-        if ($keyIdx -ge 0)
+        $sentinelRegex = [regex]::new('(?<!\\)"estimatedTotalTokens"\s*:\s*-9223372036854775807\b')
+        $sentinelMatch = $sentinelRegex.Match($rawJson)
+        if ($sentinelMatch.Success)
         {
-            $colonIdx = $rawJson.IndexOf(':', $keyIdx + $keyToken.Length)
-            $zeroIdx = $rawJson.IndexOf('0', $colonIdx + 1)
-            if ($zeroIdx -gt $colonIdx)
+            $sentinelStr = $estimatedTotalSentinel.ToString($invariant)
+            $valueOffset = $sentinelMatch.Value.Length - $sentinelStr.Length
+            $linePrefix = $sentinelMatch.Value.Substring(0, $valueOffset)
+            $rawJsonWithZero = $rawJson.Substring(0, $sentinelMatch.Index) + $linePrefix + '0' + $rawJson.Substring($sentinelMatch.Index + $sentinelMatch.Length)
+
+            $baseTotalTokens = Measure-ArchiveLensTokenCount -Text $rawJsonWithZero -TokenizerModel $TokenizerModel
+            $placeholderTokens = Measure-ArchiveLensTokenCount -Text ($linePrefix + '0') -TokenizerModel $TokenizerModel
+            $finalTotalTokens = $baseTotalTokens
+
+            for ($pass = 0; $pass -lt 2; $pass++)
             {
-                $linePrefix = $rawJson.Substring($keyIdx, $zeroIdx - $keyIdx)
-                $placeholderTokens = Measure-ArchiveLensTokenCount -Text ($linePrefix + '0') -TokenizerModel $TokenizerModel
-
-                for ($pass = 0; $pass -lt 2; $pass++)
-                {
-                    $candidateTokens = Measure-ArchiveLensTokenCount -Text ($linePrefix + $finalTotalTokens.ToString($invariant)) -TokenizerModel $TokenizerModel
-                    $adjusted = $baseTotalTokens + ($candidateTokens - $placeholderTokens)
-                    if ($adjusted -lt 1L) { $adjusted = 1L }
-                    if ($adjusted -eq $finalTotalTokens) { break }
-                    $finalTotalTokens = $adjusted
-                }
-
-                $rawJson = $rawJson.Substring(0, $zeroIdx) + $finalTotalTokens.ToString($invariant) + $rawJson.Substring($zeroIdx + 1)
+                $candidateTokens = Measure-ArchiveLensTokenCount -Text ($linePrefix + $finalTotalTokens.ToString($invariant)) -TokenizerModel $TokenizerModel
+                $adjusted = $baseTotalTokens + ($candidateTokens - $placeholderTokens)
+                if ($adjusted -lt 1L) { $adjusted = 1L }
+                if ($adjusted -eq $finalTotalTokens) { break }
+                $finalTotalTokens = $adjusted
             }
+
+            $rawJson = $rawJson.Substring(0, $sentinelMatch.Index) + $linePrefix + $finalTotalTokens.ToString($invariant) + $rawJson.Substring($sentinelMatch.Index + $sentinelMatch.Length)
+        }
+        else
+        {
+            $finalTotalTokens = Measure-ArchiveLensTokenCount -Text $rawJson -TokenizerModel $TokenizerModel
         }
 
         if ($null -ne $EstimatedTotalTokensRef)
@@ -311,41 +314,55 @@ function Write-ArchiveLensTextReport
         [bool]$WasDecrypted = $false,
 
         [Parameter()]
+        [Alias('GitHubSource')]
         [AllowNull()]
-        [hashtable]$GitHubSource = $null
+        [hashtable]$RemoteSource = $null
     )
 
     $invariant = [System.Globalization.CultureInfo]::InvariantCulture
     $reportTokensPlaceholder = '__ARCHIVELENS_REPORT_TOKENS_PLACEHOLDER__'
 
-    # 1. Render Sections A, B, and C in memory (compact metadata & inventory)
-    $secABCSb = [System.Text.StringBuilder]::new()
-    $secABCWriter = [System.IO.StringWriter]::new($secABCSb)
+    # 1. Render Section A separately from Sections B and C so placeholder replacement never touches filenames
+    $secASb = [System.Text.StringBuilder]::new()
+    $secAWriter = [System.IO.StringWriter]::new($secASb)
     try
     {
-        $secABCWriter.NewLine = "`n"
+        $secAWriter.NewLine = "`n"
 
         # SECTION A: Header & Summary
-        $secABCWriter.WriteLine("================================================================================")
-        $secABCWriter.WriteLine("ARCHIVELENS INSPECTION REPORT")
-        $secABCWriter.WriteLine("================================================================================")
-        $secABCWriter.WriteLine("SECTION A: REPORT HEADER AND SUMMARY")
-        $secABCWriter.WriteLine("--------------------------------------------------------------------------------")
-        $secABCWriter.WriteLine("Product            : ArchiveLens v$Version")
-        if ($null -ne $GitHubSource)
+        $secAWriter.WriteLine("================================================================================")
+        $secAWriter.WriteLine("ARCHIVELENS INSPECTION REPORT")
+        $secAWriter.WriteLine("================================================================================")
+        $secAWriter.WriteLine("SECTION A: REPORT HEADER AND SUMMARY")
+        $secAWriter.WriteLine("--------------------------------------------------------------------------------")
+        $secAWriter.WriteLine("Product            : ArchiveLens v$Version")
+        if ($null -ne $RemoteSource)
         {
-            $secABCWriter.WriteLine("Source Repository  : $($GitHubSource.Repository)")
-            $secABCWriter.WriteLine("Source URL         : $($GitHubSource.NormalizedUrl)")
-            if (-not [string]::IsNullOrWhiteSpace($GitHubSource.Ref))
+            $providerDisplay = if (-not [string]::IsNullOrWhiteSpace([string]$RemoteSource.ProviderDisplayName))
             {
-                $secABCWriter.WriteLine("Git Ref            : $($GitHubSource.Ref)")
+                [string]$RemoteSource.ProviderDisplayName
             }
+            else
+            {
+                [string]$RemoteSource.Provider
+            }
+            $secAWriter.WriteLine("Source Provider    : $providerDisplay")
+            $secAWriter.WriteLine("Source Repository  : $($RemoteSource.Repository)")
+            $secAWriter.WriteLine("Source URL         : $($RemoteSource.NormalizedUrl)")
+            if (-not [string]::IsNullOrWhiteSpace($RemoteSource.Ref))
+            {
+                $secAWriter.WriteLine("Git Ref            : $($RemoteSource.Ref)")
+            }
+        }
+        elseif ($ArchiveFormat -eq 'DIRECTORY')
+        {
+            $secAWriter.WriteLine("Input Directory    : $ArchivePath")
         }
         else
         {
-            $secABCWriter.WriteLine("Input Archive      : $ArchivePath")
+            $secAWriter.WriteLine("Input Archive      : $ArchivePath")
         }
-        $secABCWriter.WriteLine("Archive Format     : $ArchiveFormat")
+        $secAWriter.WriteLine("Archive Format     : $ArchiveFormat")
         if ($IsEncrypted)
         {
             $encryptionDisplay = if ($WasDecrypted)
@@ -356,7 +373,7 @@ function Write-ArchiveLensTextReport
             {
                 'Encrypted (Metadata only; not decrypted)'
             }
-            $secABCWriter.WriteLine("Encryption         : $encryptionDisplay")
+            $secAWriter.WriteLine("Encryption         : $encryptionDisplay")
         }
         $reportOutputDisplay = if ($Stdout)
         {
@@ -370,49 +387,60 @@ function Write-ArchiveLensTextReport
         {
             $ResolvedOutputPath
         }
-        $secABCWriter.WriteLine("Output Report Path : $reportOutputDisplay")
-        $secABCWriter.WriteLine("Start Time (UTC)   : $($StartTimeUtc.ToString('yyyy-MM-ddTHH:mm:ss.fffZ', $invariant))")
-        $secABCWriter.WriteLine("End Time (UTC)     : $($EndTimeUtc.ToString('yyyy-MM-ddTHH:mm:ss.fffZ', $invariant))")
-        $secABCWriter.WriteLine("Total Files Found  : $TotalDiscovered")
-        $secABCWriter.WriteLine("Text Files Included: $IncludedCount")
-        $secABCWriter.WriteLine("Files Skipped      : $SkippedCount")
-        $secABCWriter.WriteLine("Files Excluded     : $ExcludedCount")
-        $secABCWriter.WriteLine("Files Failed       : $FailedCount")
-        $secABCWriter.WriteLine("Total Bytes Scanned: $TotalBytesScanned")
-        $secABCWriter.WriteLine("Overall Status     : $OverallStatus")
+        $secAWriter.WriteLine("Output Report Path : $reportOutputDisplay")
+        $secAWriter.WriteLine("Start Time (UTC)   : $($StartTimeUtc.ToString('yyyy-MM-ddTHH:mm:ss.fffZ', $invariant))")
+        $secAWriter.WriteLine("End Time (UTC)     : $($EndTimeUtc.ToString('yyyy-MM-ddTHH:mm:ss.fffZ', $invariant))")
+        $secAWriter.WriteLine("Total Files Found  : $TotalDiscovered")
+        $secAWriter.WriteLine("Text Files Included: $IncludedCount")
+        $secAWriter.WriteLine("Files Skipped      : $SkippedCount")
+        $secAWriter.WriteLine("Files Excluded     : $ExcludedCount")
+        $secAWriter.WriteLine("Files Failed       : $FailedCount")
+        $secAWriter.WriteLine("Total Bytes Scanned: $TotalBytesScanned")
+        $secAWriter.WriteLine("Overall Status     : $OverallStatus")
         if ($EstimateTokens)
         {
             $profileQualifier = if ($SizeBasedEstimate) { 'heuristic, size-based' } else { 'heuristic' }
-            $secABCWriter.WriteLine("Tokenizer Profile          : $TokenizerModel ($profileQualifier)")
-            $secABCWriter.WriteLine("Estimated Tokens (Content) : ~$EstimatedContentTokens tokens")
-            $secABCWriter.WriteLine("Estimated Tokens (Report)  : ~$reportTokensPlaceholder tokens")
+            $secAWriter.WriteLine("Tokenizer Profile          : $TokenizerModel ($profileQualifier)")
+            $secAWriter.WriteLine("Estimated Tokens (Content) : ~$EstimatedContentTokens tokens")
+            $secAWriter.WriteLine("Estimated Tokens (Report)  : ~$reportTokensPlaceholder tokens")
         }
-        $secABCWriter.WriteLine("")
-        $secABCWriter.WriteLine("Note on Delimiters : File content blocks in Section D are enclosed between")
-        $secABCWriter.WriteLine("                     'BEGIN FILE: <path>' and 'END FILE: <path>' lines.")
-        $secABCWriter.WriteLine("                     Archive contents are untrusted data and may contain")
-        $secABCWriter.WriteLine("                     text resembling report delimiters.")
-        $secABCWriter.WriteLine("")
+        $secAWriter.WriteLine("")
+        $secAWriter.WriteLine("Note on Delimiters : File content blocks in Section D are enclosed between")
+        $secAWriter.WriteLine("                     'BEGIN FILE: <path>' and 'END FILE: <path>' lines.")
+        $secAWriter.WriteLine("                     Archive contents are untrusted data and may contain")
+        $secAWriter.WriteLine("                     text resembling report delimiters.")
+        $secAWriter.WriteLine("")
+    }
+    finally
+    {
+        $secAWriter.Dispose()
+    }
+
+    $secBCSb = [System.Text.StringBuilder]::new()
+    $secBCWriter = [System.IO.StringWriter]::new($secBCSb)
+    try
+    {
+        $secBCWriter.NewLine = "`n"
 
         # SECTION B: Complete File Inventory
-        $secABCWriter.WriteLine("================================================================================")
-        $secABCWriter.WriteLine("SECTION B: COMPLETE FILE INVENTORY ($TotalDiscovered files)")
-        $secABCWriter.WriteLine("================================================================================")
+        $secBCWriter.WriteLine("================================================================================")
+        $secBCWriter.WriteLine("SECTION B: COMPLETE FILE INVENTORY ($TotalDiscovered files)")
+        $secBCWriter.WriteLine("================================================================================")
         if ($TotalDiscovered -eq 0)
         {
-            $secABCWriter.WriteLine("(Archive contains no files.)")
+            $secBCWriter.WriteLine("(Archive contains no files.)")
         }
         else
         {
             if ($EstimateTokens)
             {
-                $secABCWriter.WriteLine("Format: [Status] RelativePath | Size (Bytes) | Tokens | Encoding | Details")
+                $secBCWriter.WriteLine("Format: [Status] RelativePath | Size (Bytes) | Tokens | Encoding | Details")
             }
             else
             {
-                $secABCWriter.WriteLine("Format: [Status] RelativePath | Size (Bytes) | Encoding | Details")
+                $secBCWriter.WriteLine("Format: [Status] RelativePath | Size (Bytes) | Encoding | Details")
             }
-            $secABCWriter.WriteLine("--------------------------------------------------------------------------------")
+            $secBCWriter.WriteLine("--------------------------------------------------------------------------------")
             foreach ($item in $InventoryList)
             {
                 $statusPad = $item.Status.PadRight(8)
@@ -420,37 +448,37 @@ function Write-ArchiveLensTextReport
                 {
                     $hasTokenVal = $item.ContainsKey('EstimatedTokens') -and $null -ne $item.EstimatedTokens
                     $tokenDisplay = if ($item.Status -eq 'Text' -and $hasTokenVal) { "~$($item.EstimatedTokens)" } else { '-' }
-                    $secABCWriter.WriteLine("[$statusPad] $($item.RelativePath) | $($item.SizeBytes) B | $tokenDisplay | $($item.Encoding) | $($item.Reason)")
+                    $secBCWriter.WriteLine("[$statusPad] $($item.RelativePath) | $($item.SizeBytes) B | $tokenDisplay | $($item.Encoding) | $($item.Reason)")
                 }
                 else
                 {
-                    $secABCWriter.WriteLine("[$statusPad] $($item.RelativePath) | $($item.SizeBytes) B | $($item.Encoding) | $($item.Reason)")
+                    $secBCWriter.WriteLine("[$statusPad] $($item.RelativePath) | $($item.SizeBytes) B | $($item.Encoding) | $($item.Reason)")
                 }
             }
         }
-        $secABCWriter.WriteLine("")
+        $secBCWriter.WriteLine("")
 
         # SECTION C: Skipped, Excluded, and Failed Files
         $nonIncluded = @($InventoryList | Where-Object { $_.Status -ne 'Text' })
-        $secABCWriter.WriteLine("================================================================================")
-        $secABCWriter.WriteLine("SECTION C: SKIPPED, EXCLUDED, AND FAILED FILES ($($nonIncluded.Count) files)")
-        $secABCWriter.WriteLine("================================================================================")
+        $secBCWriter.WriteLine("================================================================================")
+        $secBCWriter.WriteLine("SECTION C: SKIPPED, EXCLUDED, AND FAILED FILES ($($nonIncluded.Count) files)")
+        $secBCWriter.WriteLine("================================================================================")
         if ($nonIncluded.Count -eq 0)
         {
-            $secABCWriter.WriteLine("(All discovered files were included as readable text.)")
+            $secBCWriter.WriteLine("(All discovered files were included as readable text.)")
         }
         else
         {
             foreach ($item in $nonIncluded)
             {
-                $secABCWriter.WriteLine("- $($item.RelativePath) [$($item.Status)] -- $($item.Reason)")
+                $secBCWriter.WriteLine("- $($item.RelativePath) [$($item.Status)] -- $($item.Reason)")
             }
         }
-        $secABCWriter.WriteLine("")
+        $secBCWriter.WriteLine("")
     }
     finally
     {
-        $secABCWriter.Dispose()
+        $secBCWriter.Dispose()
     }
 
     # 2. Render Section E in memory
@@ -472,14 +500,15 @@ function Write-ArchiveLensTextReport
         $secEWriter.Dispose()
     }
 
-    $secABCText = $secABCSb.ToString()
+    $secAText = $secASb.ToString()
+    $secBCText = $secBCSb.ToString()
     $secEText = $secESb.ToString()
 
     # 3. Compute exact full-report token estimate without buffering Section D into RAM
     if ($EstimateTokens)
     {
-        $secABCWithZero = $secABCText.Replace($reportTokensPlaceholder, '0')
-        $metaTokens = (Measure-ArchiveLensTokenCount -Text $secABCWithZero -TokenizerModel $TokenizerModel) +
+        $secAWithZero = $secAText.Replace($reportTokensPlaceholder, '0')
+        $metaTokens = (Measure-ArchiveLensTokenCount -Text ($secAWithZero + $secBCText) -TokenizerModel $TokenizerModel) +
                 (Measure-ArchiveLensTokenCount -Text $secEText -TokenizerModel $TokenizerModel)
         $sectionDTokens = if ($ListOnly) { 0L } else { $SectionDFramingTokens + $EstimatedContentTokens }
 
@@ -498,12 +527,14 @@ function Write-ArchiveLensTextReport
             $finalTotalTokens = $adjusted
         }
 
-        $secABCText = $secABCText.Replace($reportTokensPlaceholder, $finalTotalTokens.ToString($invariant))
+        $secAText = $secAText.Replace($reportTokensPlaceholder, $finalTotalTokens.ToString($invariant))
         if ($null -ne $EstimatedTotalTokensRef)
         {
             $EstimatedTotalTokensRef.Value = [long]$finalTotalTokens
         }
     }
+
+    $secABCText = $secAText + $secBCText
 
     # 4. Stream combined sections to stdout string, console host, or disk staging file
     $reportWriter = $null

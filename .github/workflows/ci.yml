@@ -36,7 +36,7 @@ jobs:
           $config.Output.Verbosity = 'Detailed'
           Invoke-Pester -Configuration $config
 
-      - name: Test CMD Wrapper Integration
+      - name: Test CMD Wrapper Integration (PowerShell 7)
         shell: cmd
         run: |
           call "%GITHUB_WORKSPACE%\ArchiveToText.cmd" -NoInteractive 2>nul
@@ -73,16 +73,49 @@ jobs:
           $config.Output.Verbosity = 'Detailed'
           Invoke-Pester -Configuration $config
 
-      - name: Test CMD Wrapper Integration
-        shell: cmd
+      - name: Test CMD Wrapper Integration (Windows PowerShell 5.1 Fallback)
+        shell: powershell
         run: |
-          call "%GITHUB_WORKSPACE%\ArchiveToText.cmd" -NoInteractive 2>nul
-          if %ERRORLEVEL% NEQ 1 (
-              echo Expected exit code 1 when called with -NoInteractive and no archive path, got %ERRORLEVEL%
-              exit /b 1
-          )
-          echo CMD wrapper exit code propagation verified.
-          exit /b 0
+          $filteredPath = ($env:PATH -split ';' | Where-Object {
+              -not [string]::IsNullOrWhiteSpace($_) -and
+              -not (Test-Path -LiteralPath (Join-Path $_ 'pwsh.exe') -PathType Leaf)
+          }) -join ';'
+
+          $cmdPath = Join-Path $env:GITHUB_WORKSPACE 'ArchiveToText.cmd'
+
+          function Invoke-CmdWithFilteredPath {
+              param([string]$ArgsAfterCmd)
+              $psi = [System.Diagnostics.ProcessStartInfo]::new('cmd.exe', "/d /c `"`"$cmdPath`" $ArgsAfterCmd`"")
+              $psi.UseShellExecute = $false
+              $psi.RedirectStandardOutput = $true
+              $psi.RedirectStandardError = $true
+              $psi.EnvironmentVariables['PATH'] = $filteredPath
+              $proc = [System.Diagnostics.Process]::Start($psi)
+              try {
+                  $outTask = $proc.StandardOutput.ReadToEndAsync()
+                  $errTask = $proc.StandardError.ReadToEndAsync()
+                  $proc.WaitForExit()
+                  return [PSCustomObject]@{
+                      ExitCode = $proc.ExitCode
+                      StdOut   = $outTask.GetAwaiter().GetResult()
+                      StdErr   = $errTask.GetAwaiter().GetResult()
+                  }
+              }
+              finally {
+                  $proc.Dispose()
+              }
+          }
+
+          $verRes = Invoke-CmdWithFilteredPath '--version'
+          if ($verRes.ExitCode -ne 0 -or $verRes.StdOut -notmatch 'ArchiveLens v\d+\.\d+\.\d+') {
+              throw "PS 5.1 CMD wrapper --version failed (Exit=$($verRes.ExitCode)): $($verRes.StdOut) $($verRes.StdErr)"
+          }
+
+          $errRes = Invoke-CmdWithFilteredPath '-NoInteractive'
+          if ($errRes.ExitCode -ne 1) {
+              throw "Expected exit code 1 from PS 5.1 CMD fallback with -NoInteractive, got $($errRes.ExitCode)"
+          }
+          Write-Host "Windows PowerShell 5.1 CMD fallback verified: $($verRes.StdOut.Trim())"
 
   release:
     name: Publish GitHub Release
@@ -94,6 +127,17 @@ jobs:
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
+
+      - name: Verify Tag Matches Manifest ModuleVersion
+        shell: pwsh
+        run: |
+          $tagVersion = "${{ github.ref_name }}".TrimStart('v')
+          $manifest = Import-PowerShellDataFile -Path './ArchiveLens.psd1'
+          $manifestVersion = [string]$manifest['ModuleVersion']
+          if ($manifestVersion -ne $tagVersion) {
+              throw "Release version mismatch: Git tag is 'v$tagVersion' but ArchiveLens.psd1 ModuleVersion is '$manifestVersion'."
+          }
+          Write-Host "Verified ArchiveLens.psd1 ModuleVersion ($manifestVersion) matches tag v$tagVersion."
 
       - name: Extract Release Notes from CHANGELOG
         shell: pwsh
@@ -116,7 +160,7 @@ jobs:
           Copy-Item -Path "ArchiveLens.psd1", "ArchiveLens.psm1", "ArchiveToText.ps1", "ArchiveToText.cmd", "Install.ps1", "README.md", "LICENSE.txt", "CHANGELOG.md" -Destination $stageDir
           Copy-Item -Path "Public", "Private" -Destination $stageDir -Recurse
           Compress-Archive -Path "$stageDir/*" -DestinationPath $zipPath -Force
-          
+
           Add-Type -AssemblyName System.IO.Compression.FileSystem
           $zip = [System.IO.Compression.ZipFile]::OpenRead((Resolve-Path -LiteralPath $zipPath).Path)
           try {
